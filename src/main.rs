@@ -1,0 +1,720 @@
+// Rusty Terminal: a small Rust-flavoured terminal app (a TUI) with
+// cargo shortcuts, and /claude to jump into Claude Code and back.
+//
+// Files: main.rs (the app and its key loop), ui.rs (how it looks), commands.rs (what commands do),
+// runner.rs (runs a program in the background so the screen stays live), ask.rs (asking Claude).
+
+mod ask;
+mod commands;
+mod logo;
+mod runner;
+mod setup;
+mod taskbar;
+mod update;
+mod ui;
+
+use std::io;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::style::Color;
+
+use crate::ask::{Picker, TokenCount, load_settings, settings_path};
+use crate::commands::{COMMANDS, closest, parse};
+use crate::runner::{Problems, Running};
+use crate::ui::{ACCENT, ERROR};
+
+struct App {
+    lines: Vec<(String, Color)>, // everything shown on screen, also the log Claude reads
+    input: String,
+    cursor: usize, // where the cursor is in `input`, counted in characters
+    input_selected: bool, // Ctrl+A selected all of `input`
+    search: Option<(String, usize)>, // Ctrl+R: what you typed to search for, and how many older matches to skip
+    theme: String, // the colour theme (see THEMES in ui.rs), saved in theme.txt
+    logo_at: Option<(u16, u16)>,    // where the header wants the logo picture (none if hidden)
+    logo_drawn: Option<(u16, u16)>, // where it was last drawn
+    logo_dirty: bool,               // the picture must be drawn again (new theme, resize, back from Claude)
+    logo_cache: (String, String),
+    logo_pixels: usize,             // the logo picture's size: as tall as the 3 header lines
+    logo_columns: u16,              // the columns it covers, plus one space before the text   // (theme, its sixel picture), so it is made once per theme
+    cursor_spot: (u16, u16),        // where the input cursor is, to put it back after the picture
+    list_area: Option<ratatui::layout::Rect>, // the command list on screen, for the mouse wheel
+    clickable: Vec<(ratatui::layout::Rect, crate::ui::Click)>, // where each clickable thing was drawn
+    copied: Option<(usize, std::time::Instant)>, // how many characters were copied, and when (for the notice)
+    history: Vec<String>,
+    history_pos: usize,
+    scroll: usize,            // how many lines we are scrolled up from the bottom
+    running: Option<Running>, // the program that is running now, if any
+    asking: bool,             // the running program is askclaude, so its output is Claude's answer
+    started: Instant,         // when the last command started, for the "Ran for" line
+    problems: Problems,       // errors and warnings seen in the running program's output
+    selected: usize,          // which row of the command list is picked
+    show_all: bool,           // Tab on an empty input shows every command
+    rust_version: String,
+    picker: Option<Picker>, // the model/effort picker, while it is open
+    model: usize,           // which of ask::MODELS ask uses
+    effort: usize,          // which of ask::EFFORTS ask uses
+    tokens: TokenCount,     // tokens Claude wrote for the current question
+    cost: Option<(u64, f64)>,     // the last answer's tokens used and price in dollars
+    limits: Option<(f64, f64)>,   // how full the 5-hour and weekly limits are (0.0 to 1.0)
+    answer_open: bool,      // the last answer line is unfinished: more text goes on its end
+    run_next: Option<String>, // a command a click asked for, run by the main loop
+}
+
+impl App {
+    fn new() -> App {
+        let rust_version = Command::new("rustc")
+            .arg("--version")
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_else(|_| "rustc not found".to_string());
+        let (model, effort) = load_settings(&settings_path());
+        let mut app = App {
+            lines: Vec::new(),
+            input: String::new(),
+            cursor: 0,
+            input_selected: false,
+            theme: std::fs::read_to_string(commands::data_dir().join("theme.txt")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "claude".into()),
+            search: None,
+            logo_at: None,
+            logo_drawn: None,
+            logo_dirty: true,
+            logo_cache: (String::new(), String::new()),
+            logo_pixels: 60,
+            logo_columns: 7,
+            cursor_spot: (0, 0),
+            list_area: None,
+            clickable: Vec::new(),
+            copied: None,
+            history: Vec::new(),
+            history_pos: 0,
+            scroll: 0,
+            running: None,
+            asking: false,
+            started: Instant::now(),
+            problems: Problems::default(),
+            selected: 0,
+            show_all: false,
+            rust_version,
+            picker: None,
+            model,
+            effort,
+            tokens: TokenCount::default(),
+            cost: None,
+            limits: None,
+            answer_open: false,
+            run_next: None,
+        };
+        // The first time, a short guide; after that a one-line welcome.
+        let welcomed = commands::data_dir().join("welcomed");
+        if welcomed.exists() {
+            app.say("Welcome to Rusty Terminal! Type help to see the commands.", ACCENT);
+        } else {
+            app.guide();
+            let _ = std::fs::create_dir_all(commands::data_dir());
+            let _ = std::fs::write(welcomed, "");
+        }
+        app
+    }
+
+    /// Adds one line to the screen.
+    fn say(&mut self, text: &str, color: Color) {
+        self.lines.push((text.replace('\t', "    "), color));
+        if self.lines.len() > 5000 {
+            self.lines.drain(..1000); // keep memory small in very long sessions
+        }
+    }
+
+    /// Puts a new text in the input box, with the cursor at its end.
+    fn set_input(&mut self, text: String) {
+        self.cursor = text.chars().count();
+        self.input = text;
+        self.selected = 0;
+        self.show_all = false;
+    }
+
+    /// The commands to suggest above the input (none while a program runs).
+    fn suggestions(&self) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+        if self.running.is_some() || self.picker.is_some() {
+            Vec::new()
+        } else if self.show_all && self.input.is_empty() {
+            COMMANDS.iter().collect()
+        } else {
+            let list = completions(&self.input);
+            // Nothing starts with the typed word? Offer a close spelling ("did you mean").
+            match closest(self.input.trim()) {
+                Some(close) if list.is_empty() && !self.input.contains(' ') => vec![close],
+                _ => list,
+            }
+        }
+    }
+
+    /// Shows new output from the running program, and notices when it ends.
+    fn show_output(&mut self) {
+        let Some(running) = &mut self.running else { return };
+        let mut new_lines = Vec::new();
+        let exit_code = running.poll(&mut new_lines);
+        for (line, color) in new_lines {
+            // Claude's normal output (not its errors) is stream-json: ask.rs reads it.
+            if self.asking && color == Color::Reset {
+                self.stream(&line);
+            } else if self.problems.add(&line) {
+                self.say(&line, color);
+            }
+        }
+        if let Some(code) = exit_code {
+            self.running = None;
+            let problems = std::mem::take(&mut self.problems);
+            let was_asking = std::mem::take(&mut self.asking);
+            let verb = if was_asking { "Worked" } else { "Ran" };
+            let mut time = format!("* {verb} for {:.1}s", self.started.elapsed().as_secs_f32());
+            if was_asking {
+                // What the answer used: tokens, money, and how full your limits are now.
+                if let Some((tokens, usd)) = self.cost.take() {
+                    time += &format!(" · {tokens} tokens · ${usd:.4}");
+                }
+                if let Some((five, week)) = self.limits.take() {
+                    time += &format!(" · 5h {:.0}% · week {:.0}%", five * 100.0, week * 100.0);
+                }
+            }
+            if code == 0 {
+                self.say(&time, Color::DarkGray);
+                return;
+            }
+            self.say(&time, Color::DarkGray);
+            if was_asking {
+                return; // Claude was stopped, or said what went wrong itself
+            }
+            // PowerShell didn't know the word: one short, friendly hint instead of its long error.
+            if let Some(word) = problems.unknown {
+                self.say(&format!("x '{word}' isn't a command."), ERROR);
+                if let Some(command) = closest(&word) {
+                    self.say(&format!("Did you mean {}?", command.0), ERROR);
+                }
+                return;
+            }
+            problems.summary(code).iter().for_each(|line| self.say(line, ERROR));
+        }
+    }
+
+    fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        loop {
+            self.show_output();
+            if let Some(release) = update::take_newer() {
+                self.say(&format!("  ↑ Rusty v{} is out. Type update, or click here, to get it.", release.version), crate::ui::BLUE);
+            }
+            if let Some(line) = self.run_next.take()
+                && self.handle(parse(&line), terminal)?
+            {
+                return Ok(());
+            }
+            // ratatui shows the cursor after writing the changed letters and only then moves it to
+            // the input box, so it flashed as a "|" on the shimmering word. Hide it while drawing,
+            // and ask the terminal to show the whole frame at once (a "synchronized update").
+            use ratatui::crossterm::{execute, terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate}};
+            execute!(io::stdout(), BeginSynchronizedUpdate)?;
+            terminal.hide_cursor()?;
+            terminal.draw(|frame| self.draw(frame))?;
+            self.draw_logo()?;
+            execute!(io::stdout(), EndSynchronizedUpdate)?;
+            // Wait a short time for a key. If none comes, loop anyway so new output gets drawn.
+            if !event::poll(Duration::from_millis(50))? {
+                continue;
+            }
+            let key = match event::read()? {
+                Event::Key(key) => key,
+                Event::Mouse(mouse) => {
+                    self.mouse(mouse, terminal.size()?);
+                    continue;
+                }
+                Event::Resize(..) => {
+                    self.logo_dirty = true; // a resize wipes the picture
+                    self.fit_logo(); // and zooming changes the letter size
+                    continue;
+                }
+                _ => continue,
+            };
+            if key.kind != KeyEventKind::Press {
+                continue; // Windows also sends key releases; ignore them
+            }
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            // The model/effort picker takes every key while it is open (Ctrl+C cancels it, like Esc).
+            if self.picker.is_some() {
+                self.picker_key(if ctrl && key.code == KeyCode::Char('c') { KeyCode::Esc } else { key.code });
+                continue;
+            }
+            // Ctrl+R searches the commands you typed before, newest first, like in PowerShell.
+            if ctrl && key.code == KeyCode::Char('r') {
+                match &mut self.search {
+                    Some((_, skip)) => *skip += 1, // again: an older match
+                    None => self.search = Some((String::new(), 0)),
+                }
+                continue;
+            }
+            if let Some((query, skip)) = &mut self.search {
+                match key.code {
+                    KeyCode::Char(c) if !ctrl => {
+                        query.push(c);
+                        *skip = 0;
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *skip = 0;
+                    }
+                    // Enter or Tab: take the match into the input; Esc: stop searching.
+                    KeyCode::Enter | KeyCode::Tab => {
+                        if let Some(found) = find_in_history(&self.history, query, *skip).cloned() {
+                            self.set_input(found);
+                        }
+                        self.search = None;
+                    }
+                    _ => self.search = None,
+                }
+                continue;
+            }
+            // Ctrl+A selects everything typed; the next key acts on all of it.
+            if ctrl && key.code == KeyCode::Char('a') {
+                self.input_selected = !self.input.is_empty();
+                continue;
+            }
+            if std::mem::take(&mut self.input_selected) {
+                if ctrl && key.code == KeyCode::Char('c') {
+                    // Ctrl+C copies the selection (it doesn't quit), and a notice says so.
+                    match copy_to_clipboard(&self.input) {
+                        Ok(()) => self.copied = Some((self.input.chars().count(), std::time::Instant::now())),
+                        Err(e) => self.say(&format!("x Could not copy: {e}"), crate::ui::ERROR),
+                    }
+                    continue;
+                }
+                if !ctrl && edit_selected(&mut self.input, &mut self.cursor, key.code) {
+                    continue;
+                }
+            }
+            // Typing and cursor keys change the input line; everything else is handled below.
+            if !ctrl && edit(&mut self.input, &mut self.cursor, key.code) {
+                self.selected = 0;
+                self.show_all = false;
+                continue;
+            }
+            // While the command list is open, Up/Down/Tab/Enter work on it.
+            let list = self.suggestions();
+            let picked = list.get(self.selected).or(list.last()).copied();
+            // Enter only fills in real completions; a "did you mean" guess needs Tab,
+            // so a shell word like `dir` still runs when Enter is pressed.
+            let typed = self.input.trim_start_matches('/').to_string();
+            let fills = |name: &str| name != typed && (key.code == KeyCode::Tab || name.starts_with(typed.as_str()));
+            match key.code {
+                KeyCode::Char('c') if ctrl => match &mut self.running {
+                    // Ctrl+C stops the running program; with nothing running it quits the app.
+                    Some(running) => {
+                        running.stop();
+                        self.say("(stopped)", Color::Yellow);
+                    }
+                    None => return Ok(()),
+                },
+                // Esc stops Claude while it answers, like in Claude Code; otherwise it clears the input.
+                KeyCode::Esc if self.asking => {
+                    if let Some(running) = &mut self.running {
+                        running.stop();
+                    }
+                    self.say("(interrupted)", Color::Yellow);
+                }
+                KeyCode::Esc => self.set_input(String::new()),
+                KeyCode::PageUp => self.scroll += 10,
+                KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
+                KeyCode::Up if !list.is_empty() => self.selected = self.selected.min(list.len() - 1).saturating_sub(1),
+                KeyCode::Down if !list.is_empty() => self.selected = (self.selected + 1).min(list.len() - 1),
+                KeyCode::Tab if self.input.is_empty() && self.running.is_none() => self.show_all = true,
+                // Fill in the picked command, unless it is already typed in full (then Enter runs it).
+                KeyCode::Tab | KeyCode::Enter if picked.is_some_and(|(name, _, _)| fills(name)) => {
+                    let (name, args, _) = picked.unwrap();
+                    self.set_input(if args.is_empty() { name.to_string() } else { format!("{name} ") });
+                }
+                KeyCode::Up if self.history_pos > 0 => {
+                    self.history_pos -= 1;
+                    self.set_input(self.history[self.history_pos].clone());
+                }
+                KeyCode::Down if self.history_pos < self.history.len() => {
+                    self.history_pos += 1;
+                    self.set_input(self.history.get(self.history_pos).cloned().unwrap_or_default());
+                }
+                KeyCode::Enter => {
+                    let line = std::mem::take(&mut self.input);
+                    self.cursor = 0;
+                    self.scroll = 0;
+                    // While a program runs, what you type is its input (e.g. a guess in the guessing game).
+                    if let Some(running) = &mut self.running {
+                        if line.starts_with('/') {
+                            self.say("A program is still running. Wait for it, or press Ctrl+C to stop it.", Color::Yellow);
+                        } else {
+                            running.send_line(&line);
+                            self.say(&line, Color::Gray);
+                        }
+                        continue;
+                    }
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    self.history.push(line.clone());
+                    self.history_pos = self.history.len();
+                    self.say(&format!("> {line}"), Color::White);
+                    self.started = Instant::now();
+                    if self.handle(parse(&line), terminal)? {
+                        return Ok(());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Byte position of character number `index` in `text` (Rust strings are indexed by bytes,
+/// and characters like 🦀 take more than one byte).
+fn byte_index(text: &str, index: usize) -> usize {
+    text.char_indices().nth(index).map_or(text.len(), |(byte, _)| byte)
+}
+
+/// Changes the input line for one editing key. Returns true when the key was an editing key.
+fn edit(input: &mut String, cursor: &mut usize, key: KeyCode) -> bool {
+    let len = input.chars().count();
+    match key {
+        KeyCode::Char('/') if input.is_empty() => {} // commands need no "/", so a leading one isn't typed
+        KeyCode::Char(c) => {
+            input.insert(byte_index(input, *cursor), c);
+            *cursor += 1;
+        }
+        KeyCode::Backspace if *cursor > 0 => {
+            *cursor -= 1;
+            input.remove(byte_index(input, *cursor));
+        }
+        KeyCode::Delete if *cursor < len => {
+            input.remove(byte_index(input, *cursor));
+        }
+        KeyCode::Backspace | KeyCode::Delete => {} // nothing to delete
+        KeyCode::Left => *cursor = cursor.saturating_sub(1),
+        KeyCode::Right => *cursor = (*cursor + 1).min(len),
+        KeyCode::Home => *cursor = 0,
+        KeyCode::End => *cursor = len,
+        _ => return false,
+    }
+    true
+}
+
+/// A key pressed while all of the input is selected (Ctrl+A). Typing or deleting replaces it all,
+/// arrow keys just go to the start or end. Returns true when nothing more needs to happen.
+/// Puts text on the clipboard by asking the terminal to copy it (the "OSC 52" code, which
+/// Windows Terminal understands): ESC ] 52 ; c ; <the text in base64> BEL.
+impl App {
+    /// The mouse: the wheel scrolls the output; a click on the effort or the model at the
+    /// bottom right opens its list.
+    /// Draws the logo picture in the header's empty corner, when it is new or was wiped.
+    fn draw_logo(&mut self) -> io::Result<()> {
+        if self.logo_at.is_some() && (self.logo_dirty || self.logo_at != self.logo_drawn) {
+            use ratatui::crossterm::cursor::MoveTo;
+            use std::io::Write;
+            if self.logo_cache.0 != self.theme || self.logo_cache.1.is_empty() {
+                self.logo_cache = (self.theme.clone(), logo::sixel(&self.theme, self.logo_pixels));
+            }
+            let (x, y) = self.logo_at.unwrap_or_default();
+            let mut out = io::stdout();
+            ratatui::crossterm::execute!(out, MoveTo(x, y))?;
+            out.write_all(self.logo_cache.1.as_bytes())?;
+            ratatui::crossterm::execute!(out, MoveTo(self.cursor_spot.0, self.cursor_spot.1))?;
+        }
+        self.logo_drawn = self.logo_at;
+        self.logo_dirty = false;
+        Ok(())
+    }
+
+    /// Sizes the logo from the real letter size: as tall as the 3 header lines, no gap after it.
+    fn fit_logo(&mut self) {
+        let answer = cell_pixels();
+        let (width, height) = answer.unwrap_or((10, 20)); // a usual size if the terminal won't say
+        let size = 3 * height as usize;
+        let columns = size.div_ceil(width as usize) as u16 + 1;
+        if (size, columns) != (self.logo_pixels, self.logo_columns) {
+            self.logo_pixels = size;
+            self.logo_columns = columns;
+            self.logo_cache.1.clear(); // make the picture again at the new size
+        }
+        let how = if answer.is_some() { "from the terminal" } else { "guessed" };
+        commands::log(&format!("letter size {width}x{height} px ({how}), logo {size} px over {columns} columns"));
+    }
+
+    /// Is the mouse over the command list? Then the wheel moves through the list.
+    fn over_list(&self, column: u16, row: u16) -> bool {
+        self.list_area.is_some_and(|area| area.contains(ratatui::layout::Position { x: column, y: row }))
+    }
+
+    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent, size: ratatui::layout::Size) {
+        use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+        let last = self.suggestions().len().saturating_sub(1);
+        match mouse.kind {
+            MouseEventKind::ScrollUp if self.over_list(mouse.column, mouse.row) => self.selected = self.selected.saturating_sub(1),
+            MouseEventKind::ScrollDown if self.over_list(mouse.column, mouse.row) => self.selected = (self.selected + 1).min(last),
+            // Click or drag on the list's scrollbar (its right edge) to jump through the list.
+            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
+                if self.over_list(mouse.column, mouse.row) && self.list_area.is_some_and(|a| mouse.column + 1 == a.right() && last + 1 > a.height as usize) =>
+            {
+                let area = self.list_area.unwrap_or_default();
+                let fraction = (mouse.row - area.y) as usize * last / (area.height as usize - 1).max(1);
+                self.selected = fraction.min(last);
+            }
+            MouseEventKind::ScrollUp => self.scroll += 3,
+            MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(3),
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(pick) = self.clicked(mouse.column, mouse.row, size.width, size.height) {
+                    return self.open_picker(pick, None);
+                }
+                let spot = ratatui::layout::Position { x: mouse.column, y: mouse.row };
+                let Some((area, click)) = self.clickable.iter().find(|(area, _)| area.contains(spot)).cloned() else { return };
+                use crate::ui::Click;
+                match click {
+                    Click::ListRow(i) => {
+                        if let Some((name, args, _)) = self.suggestions().get(i).copied() {
+                            self.set_input(if args.is_empty() { name.to_string() } else { format!("{name} ") });
+                        }
+                    }
+                    Click::PickerRow(i) => {
+                        if let Some(picker) = &mut self.picker {
+                            picker.selected = i;
+                        }
+                        self.picker_key(KeyCode::Enter);
+                    }
+                    Click::Input => {
+                        // "› " takes 2 columns, then each letter one.
+                        let column = mouse.column.saturating_sub(area.x + 2) as usize;
+                        self.cursor = column.min(self.input.chars().count());
+                        self.input_selected = false;
+                    }
+                    Click::Command(command) => self.set_input(command),
+                    Click::Update => self.run_next = Some("update".into()),
+                    Click::AskAbout(_) if self.running.is_some() => {
+                        self.say("Wait for the running command to finish (or Ctrl+C), then click again.", Color::Yellow)
+                    }
+                    Click::AskAbout(error) => {
+                        self.say("> ask about this error", Color::White);
+                        self.ask_claude(&format!("{ABOUT_ERROR}\n\n{error}"));
+                    }
+                    // VS Code's `code --goto file:line:column` opens the file at that spot.
+                    Click::File(place) => {
+                        let opened = std::process::Command::new("cmd").args(["/C", "code", "--goto", &place]).spawn();
+                        match opened {
+                            Ok(_) => self.say(&format!("Opening {place} in VS Code…"), crate::ui::ACCENT),
+                            Err(e) => self.say(&format!("x Could not open VS Code: {e}"), crate::ui::ERROR),
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Asks the terminal how big one letter is, in pixels. Windows Terminal answers "ESC[6;height;widtht",
+/// which arrives like typed keys. None if no answer comes quickly.
+fn cell_pixels() -> Option<(u16, u16)> {
+    use std::io::Write;
+    let mut out = io::stdout();
+    out.write_all(b"\x1b[16t").ok()?;
+    out.flush().ok()?;
+    let mut reply = String::new();
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline && !reply.ends_with('t') {
+        if event::poll(Duration::from_millis(20)).ok()? {
+            if let Ok(Event::Key(key)) = event::read() {
+                if let (KeyEventKind::Press, KeyCode::Char(c)) = (key.kind, key.code) {
+                    reply.push(c);
+                }
+            }
+        }
+    }
+    let numbers: Vec<u16> = reply.trim_start_matches('[').trim_end_matches('t').split(';').filter_map(|n| n.parse().ok()).collect();
+    match numbers[..] {
+        [6, height, width] if height > 0 && width > 0 => Some((width, height)),
+        _ => None,
+    }
+}
+
+/// What Claude is asked when you click "Ask Claude about this" under an error.
+const ABOUT_ERROR: &str = "I got this error in my terminal. In simple words for a Rust beginner: what does it mean and what should I do? If it's about my code, say which file and line, and give a hint or a tiny example, but don't write the whole fixed code for me. Here is the error:";
+
+/// The `skip`-th newest command you typed that contains `query`.
+pub(crate) fn find_in_history<'a>(history: &'a [String], query: &str, skip: usize) -> Option<&'a String> {
+    history.iter().rev().filter(|line| line.contains(query)).nth(skip)
+}
+
+fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+    out.flush()
+}
+
+/// Base64: every 3 bytes become 4 letters from this alphabet; "=" fills the end.
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            text.push(if i <= chunk.len() { LETTERS[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    text
+}
+
+fn edit_selected(input: &mut String, cursor: &mut usize, key: KeyCode) -> bool {
+    match key {
+        KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete => {
+            input.clear();
+            *cursor = 0;
+            !matches!(key, KeyCode::Char(_)) // a typed letter still has to go in, by edit()
+        }
+        KeyCode::Left | KeyCode::Home => {
+            *cursor = 0;
+            true
+        }
+        KeyCode::Right | KeyCode::End => {
+            *cursor = input.chars().count();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The commands that the typed text could become, matching all of it ("cargo b" → cargo build, cargo bench).
+/// A typed "/" in front is ignored.
+fn completions(input: &str) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+    let typed = input.trim_start().trim_start_matches('/');
+    if typed.is_empty() {
+        return Vec::new();
+    }
+    COMMANDS.iter().filter(|(name, _, _)| name.starts_with(typed)).collect()
+}
+
+fn main() -> io::Result<()> {
+    // NO_COLOR=1 (set where Rusty may be launched from) turns colours off in crossterm and in
+    // programs we start, like cargo and claude. Removing it here also cleans what they inherit.
+    // SAFETY: no other threads exist yet, so nothing else can read the environment at the same time.
+    unsafe { std::env::remove_var("NO_COLOR") };
+    if std::env::args().any(|arg| arg == "--rust-hook") {
+        return commands::rust_hook();
+    }
+    if std::env::args().any(|arg| arg == "--statusline") {
+        return commands::status_line();
+    }
+    // The setup and uninstall pages (Windows Settings' Uninstall button opens --uninstall).
+    if std::env::args().any(|arg| arg == "--update-demo") {
+        return update::demo();
+    }
+    if std::env::args().any(|arg| arg == "--uninstall") {
+        return setup::uninstall();
+    }
+    // --setup, or this is a copy that isn't installed yet (like Rusty Terminal Setup.exe from a friend).
+    let wants_setup = std::env::args().any(|arg| arg == "--setup") || (std::env::args().len() == 1 && !setup::is_installed_copy());
+    if wants_setup && !setup::setup()? {
+        return Ok(());
+    }
+    let mut app = App::new();
+    let mut terminal = ratatui::init();
+    ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture)?; // clicks and the wheel
+    ui::window_background(&app.theme);
+    ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Rusty"))?; // the tab's name
+    // The first time (or after a new install), make the icon and shortcuts in the theme's colours.
+    if !commands::data_dir().join("icons").join(format!("{}.ico", app.theme)).exists() {
+        setup::install(&app.theme, false); // icon, shortcuts, profile and the Installed apps entry
+    }
+    app.fit_logo();
+    update::check_in_background(); // is there a newer Rusty? (says so when the answer comes)
+    taskbar::apply(&commands::data_dir().join("icons").join(format!("{}.ico", app.theme))); // own taskbar button
+    let result = app.run(&mut terminal);
+    taskbar::restore();
+    ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture)?;
+    ui::window_background("claude"); // give the window its own colour back
+    ratatui::restore();
+    // Don't leave a program running in the background after the app closes.
+    if let Some(running) = &mut app.running {
+        running.stop();
+    }
+    // After an update, start the new version in this same window.
+    if let Some(new_rusty) = update::restart_wanted() {
+        let status = Command::new(new_rusty).status()?;
+        std::process::exit(status.code().unwrap_or(0));
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn searches_history_newest_first() {
+        let history = ["cargo run".to_string(), "ask why".to_string(), "cargo build".to_string()];
+        assert_eq!(find_in_history(&history, "cargo", 0).unwrap(), "cargo build");
+        assert_eq!(find_in_history(&history, "cargo", 1).unwrap(), "cargo run");
+        assert_eq!(find_in_history(&history, "cargo", 2), None);
+    }
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b"hi"), "aGk=");
+        assert_eq!(base64(b"abc"), "YWJj");
+        assert_eq!(base64("é".as_bytes()), "w6k=");
+    }
+
+    #[test]
+    fn edits_at_the_cursor() {
+        let mut input = String::from("crab");
+        let mut cursor = 4;
+        edit(&mut input, &mut cursor, KeyCode::Home);
+        edit(&mut input, &mut cursor, KeyCode::Char('🦀'));
+        assert_eq!((input.as_str(), cursor), ("🦀crab", 1));
+        edit(&mut input, &mut cursor, KeyCode::Delete); // deletes the "c" after the cursor
+        edit(&mut input, &mut cursor, KeyCode::Backspace); // deletes the 🦀 before it
+        assert_eq!((input.as_str(), cursor), ("rab", 0));
+        edit(&mut input, &mut cursor, KeyCode::Backspace); // nothing before the cursor
+        edit(&mut input, &mut cursor, KeyCode::End);
+        edit(&mut input, &mut cursor, KeyCode::Right); // can't go past the end
+        edit(&mut input, &mut cursor, KeyCode::Left);
+        edit(&mut input, &mut cursor, KeyCode::Char('i'));
+        assert_eq!((input.as_str(), cursor), ("raib", 3));
+        assert!(!edit(&mut input, &mut cursor, KeyCode::Enter));
+    }
+
+    #[test]
+    fn keys_on_a_selected_input() {
+        let (mut input, mut cursor) = (String::from("cargo"), 2);
+        assert!(edit_selected(&mut input, &mut cursor, KeyCode::End));
+        assert_eq!((input.as_str(), cursor), ("cargo", 5));
+        assert!(edit_selected(&mut input, &mut cursor, KeyCode::Left));
+        assert_eq!(cursor, 0);
+        // A letter clears it all, then edit() types the letter.
+        assert!(!edit_selected(&mut input, &mut cursor, KeyCode::Char('r')));
+        edit(&mut input, &mut cursor, KeyCode::Char('r'));
+        assert_eq!((input.as_str(), cursor), ("r", 1));
+        assert!(edit_selected(&mut input, &mut cursor, KeyCode::Backspace));
+        assert_eq!((input.as_str(), cursor), ("", 0));
+        assert!(!edit_selected(&mut input, &mut cursor, KeyCode::Enter));
+    }
+
+    #[test]
+    fn completes_the_typed_text() {
+        let names = |input| completions(input).iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
+        assert_eq!(names("cla"), ["claude", "claudemode"]);
+        assert_eq!(names("/cla"), ["claude", "claudemode"]); // a "/" is ignored
+        assert_eq!(names("re"), ["release", "remove"]);
+        assert_eq!(names("no"), ["notes", "note"]);
+        // More than one word: the whole text is matched.
+        assert_eq!(names("cargo b"), ["cargo build", "cargo build --release", "cargo bench"]);
+        assert_eq!(names("rustup t").len(), 6); // toolchain list/install/uninstall, target list/add/remove
+        assert!(names("cargo").len() > 40);
+        assert!(names("run x").is_empty());
+        assert!(names("").is_empty());
+        assert!(names("/").is_empty());
+    }
+}

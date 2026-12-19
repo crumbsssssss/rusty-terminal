@@ -1,0 +1,267 @@
+//! Setup and uninstall, like a normal Windows app: `rusty-terminal --setup` makes the shortcuts
+//! and adds Rusty to Windows "Installed apps"; uninstalling it there opens `--uninstall`.
+
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use crate::commands::{data_dir, home};
+use crate::ui::{ACCENT, BLUE, ERROR, TEXT};
+
+const DIM: Color = Color::Rgb(136, 136, 136);
+const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustyTerminal";
+
+/// Where Rusty is installed: with cargo's programs if it was installed with cargo (how Crumbs
+/// builds it), otherwise in the user's Programs folder (from Rusty Terminal Setup.exe).
+pub(crate) fn exe() -> PathBuf {
+    let cargo = home().join(".cargo").join("bin").join("rusty-terminal.exe");
+    if cargo.exists() { cargo } else { local_app_data().join("Programs").join("Rusty Terminal").join("rusty-terminal.exe") }
+}
+
+/// Is this program the installed copy? If not (say, a Setup.exe in Downloads), it should set up.
+pub(crate) fn is_installed_copy() -> bool {
+    let here = std::env::current_exe().and_then(std::fs::canonicalize);
+    let installed = std::fs::canonicalize(exe());
+    matches!((here, installed), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Copies this program to where Rusty is installed (the old copy is moved aside, as it may be running).
+fn copy_self() -> io::Result<PathBuf> {
+    let target = exe();
+    if !is_installed_copy() {
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        if target.exists() {
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let _ = std::fs::rename(&target, target.with_file_name(format!("rusty-terminal.old-{stamp}.exe")));
+        }
+        std::fs::copy(std::env::current_exe()?, &target)?;
+    }
+    Ok(target)
+}
+
+fn local_app_data() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local"))
+}
+
+fn start_menu_shortcut() -> PathBuf {
+    let roaming = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming"));
+    roaming.join(r"Microsoft\Windows\Start Menu\Programs\Rusty Terminal.lnk")
+}
+
+/// The desktop is in OneDrive on many computers, so look in both places.
+fn desktop_shortcuts() -> Vec<PathBuf> {
+    ["OneDrive\\Desktop", "Desktop"].iter().map(|dir| home().join(dir).join("Rusty Terminal.lnk")).collect()
+}
+
+fn profile_folder() -> PathBuf {
+    local_app_data().join(r"Microsoft\Windows Terminal\Fragments\RustyTerminal")
+}
+
+fn reg_add(name: &str, kind: &str, data: &str) -> bool {
+    Command::new("reg")
+        .args(["add", KEY, "/v", name, "/t", kind, "/d", data, "/f"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Adds Rusty to Windows "Installed apps", with an Uninstall button that opens the uninstall page.
+pub(crate) fn register(icon: &str) -> bool {
+    let wt = local_app_data().join(r"Microsoft\WindowsApps\wt.exe");
+    let uninstall = format!("\"{}\" -p \"Rusty Terminal\" \"{}\" --uninstall", wt.display(), exe().display());
+    let bin = exe().parent().map(|dir| dir.display().to_string()).unwrap_or_default();
+    [
+        ("DisplayName", "REG_SZ", "Rusty Terminal"),
+        ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")),
+        ("Publisher", "REG_SZ", "Rusty Terminal"),
+        ("DisplayIcon", "REG_SZ", icon),
+        ("InstallLocation", "REG_SZ", &bin),
+        ("UninstallString", "REG_SZ", &uninstall),
+        ("NoModify", "REG_DWORD", "1"),
+        ("NoRepair", "REG_DWORD", "1"),
+    ]
+    .iter()
+    .all(|(name, kind, data)| reg_add(name, kind, data))
+}
+
+/// The Installed apps entry shows the icon in the current theme's colours too.
+pub(crate) fn set_display_icon(icon: &str) {
+    let registered = Command::new("reg").args(["query", KEY]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if registered.is_ok_and(|status| status.success()) {
+        reg_add("DisplayIcon", "REG_SZ", icon);
+    }
+}
+
+/// Makes everything quietly: the icon, shortcuts, Windows Terminal profile and Installed apps entry.
+pub(crate) fn install(theme: &str, wait: bool) -> bool {
+    let icon = crate::logo::update_icons(theme, wait);
+    register(&icon.display().to_string())
+}
+
+/// What was found on this computer: (found, name, details).
+fn found() -> Vec<(bool, &'static str, String)> {
+    let rust = Command::new("rustc").arg("--version").output().ok().filter(|out| out.status.success());
+    let packages = std::fs::read_dir(local_app_data().join("Packages")).into_iter().flatten().flatten();
+    let desktop_app = local_app_data().join(r"AnthropicClaude\claude.exe").exists()
+        || packages.into_iter().any(|entry| entry.file_name().to_string_lossy().to_lowercase().contains("claude"));
+    vec![
+        match rust {
+            Some(out) => (true, "Rust", String::from_utf8_lossy(&out.stdout).trim().to_string()),
+            None => (false, "Rust", "not found: install it from rustup.rs, then run setup again".into()),
+        },
+        if crate::commands::claude_installed() {
+            (true, "Claude Code", "ask, why and Ask Claude will help you (needs Claude Pro or Max)".into())
+        } else {
+            (false, "Claude Code", "not found: with Claude Pro, install it and Rusty can help you with Rust".into())
+        },
+        if desktop_app { (true, "Claude app", "the Claude desktop app is installed".into()) } else { (false, "Claude app", "not installed (optional)".into()) },
+    ]
+}
+
+fn check(ok: bool, name: &str, detail: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::from(if ok { "  ✓ " } else { "  x " }).fg(if ok { BLUE } else { ERROR }),
+        Span::from(format!("{name:<14}")).fg(TEXT),
+        Span::from(detail.to_string()).fg(DIM),
+    ])
+}
+
+/// Shows a page: the logo and a title in the corner, then `lines`. Returns the key that closed it.
+fn page(theme: &str, title: &str, lines: &[Line<'static>], keys: &[KeyCode]) -> io::Result<KeyCode> {
+    let mut terminal = ratatui::init();
+    let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
+    let size = 3 * height as usize;
+    let columns = size.div_ceil(width as usize) as u16 + 1;
+    let picture = crate::logo::sixel(theme, size);
+    let mut drawn = false;
+    let key = loop {
+        terminal.draw(|frame| {
+            let area = frame.area();
+            let head = vec![
+                Line::from(vec![Span::from(title.to_string()).fg(TEXT).bold(), Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM)]),
+                Line::from("A terminal made for learning Rust.").fg(DIM),
+            ];
+            frame.render_widget(Paragraph::new(head), Rect { x: columns, y: 1, width: area.width.saturating_sub(columns), height: 2 });
+            frame.render_widget(Paragraph::new(lines.to_vec()), Rect { y: 4, height: area.height.saturating_sub(4), ..area });
+        })?;
+        if !drawn {
+            let mut out = io::stdout();
+            ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::MoveTo(0, 0))?;
+            out.write_all(picture.as_bytes())?;
+            out.flush()?;
+            drawn = true;
+        }
+        match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press && keys.contains(&key.code) => break key.code,
+            Event::Resize(..) => drawn = false,
+            _ => {}
+        }
+    };
+    ratatui::restore();
+    Ok(key)
+}
+
+fn theme() -> String {
+    std::fs::read_to_string(data_dir().join("theme.txt")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "claude".into())
+}
+
+/// `rusty-terminal --setup`: makes everything, shows what was found, then opens Rusty on Enter.
+pub(crate) fn setup() -> io::Result<bool> {
+    let theme = theme();
+    let copied = copy_self();
+    let projects = home().join("rust-practice");
+    let _ = std::fs::create_dir_all(&projects); // where your Rust projects go
+    let registered = install(&theme, true);
+    let desktop = desktop_shortcuts().iter().any(|path| path.exists());
+    let mut lines = vec![
+        Line::from("  Set up:").fg(ACCENT).bold(),
+        match &copied {
+            Ok(path) => check(true, "Program", &format!("installed in {}", path.parent().unwrap_or(path).display())),
+            Err(e) => check(false, "Program", &format!("could not be copied: {e}")),
+        },
+        check(projects.exists(), "Projects", &format!("your Rust projects go in {}", projects.display())),
+        check(true, "Icon", "in your theme's colours (it changes when you change the theme)"),
+        check(desktop, "Desktop", "shortcut \"Rusty Terminal\" with its logo"),
+        check(start_menu_shortcut().exists(), "Start menu", "search for Rusty Terminal"),
+        check(profile_folder().join("rusty.json").exists(), "Terminal", "Windows Terminal profile, its tab says Rusty"),
+        check(registered, "Installed apps", "uninstall Rusty from Windows Settings like any app"),
+        Line::from(""),
+        Line::from("  Found on this computer:").fg(ACCENT).bold(),
+    ];
+    lines.extend(found().iter().map(|(ok, name, detail)| check(*ok, name, detail)));
+    lines.extend([Line::from(""), Line::from("  Enter  open Rusty Terminal     Esc  close").fg(DIM)]);
+    if page(&theme, "Rusty Terminal setup", &lines, &[KeyCode::Enter, KeyCode::Esc])? != KeyCode::Enter {
+        return Ok(false);
+    }
+    // Open the installed Rusty in Windows Terminal with its profile; if that fails, run it right here.
+    let wt = local_app_data().join(r"Microsoft\WindowsApps\wt.exe");
+    let opened = Command::new(wt).arg("-p").arg("Rusty Terminal").arg(exe()).spawn();
+    Ok(opened.is_err())
+}
+
+/// `rusty-terminal --uninstall` (the Uninstall button in Windows Settings): asks, then removes
+/// everything Rusty made. Your Rust projects are never touched.
+pub(crate) fn uninstall() -> io::Result<()> {
+    let theme = theme();
+    let mut keep_notes = true;
+    loop {
+        let notes = if keep_notes { "kept (press D to delete them too)" } else { "deleted too (press D to keep them)" };
+        let lines = vec![
+            Line::from("  Uninstall Rusty Terminal?").fg(ACCENT).bold(),
+            Line::from(""),
+            Line::from("  This removes:").fg(TEXT),
+            Line::from("    • the desktop and Start menu shortcuts").fg(DIM),
+            Line::from("    • the Windows Terminal profile").fg(DIM),
+            Line::from("    • Rusty Terminal itself, and its Installed apps entry").fg(DIM),
+            Line::from(format!("    • your Rusty settings, chat and notes: {notes}")).fg(DIM),
+            Line::from(""),
+            Line::from(format!("  Your Rust projects in {} are not touched.", home().join("rust-practice").display())).fg(BLUE),
+            Line::from(""),
+            Line::from("  Enter  uninstall     D  keep or delete notes     Esc  cancel").fg(DIM),
+        ];
+        match page(&theme, "Rusty Terminal", &lines, &[KeyCode::Enter, KeyCode::Esc, KeyCode::Char('d'), KeyCode::Char('D')])? {
+            KeyCode::Enter => break,
+            KeyCode::Esc => return Ok(()),
+            _ => keep_notes = !keep_notes,
+        }
+    }
+
+    let mut done = Vec::new();
+    for shortcut in desktop_shortcuts().into_iter().chain([start_menu_shortcut()]) {
+        if shortcut.exists() {
+            done.push(check(std::fs::remove_file(&shortcut).is_ok(), "Shortcut", &shortcut.display().to_string()));
+        }
+    }
+    done.push(check(std::fs::remove_dir_all(profile_folder()).is_ok() || !profile_folder().exists(), "Terminal", "profile removed"));
+    let unregistered = Command::new("reg").args(["delete", KEY, "/f"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    done.push(check(unregistered.is_ok_and(|status| status.success()), "Installed apps", "entry removed"));
+    if keep_notes {
+        done.push(check(true, "Notes", &format!("kept in {}", data_dir().display())));
+    } else {
+        done.push(check(std::fs::remove_dir_all(data_dir()).is_ok(), "Notes", "settings, chat and notes deleted"));
+    }
+    done.push(check(true, "Program", "is removed as soon as this window closes"));
+    let mut lines = vec![Line::from("  Rusty Terminal is uninstalled. Bye, and keep learning Rust!").fg(ACCENT).bold(), Line::from("")];
+    lines.extend(done);
+    lines.extend([Line::from(""), Line::from("  Press Enter to close.").fg(DIM)]);
+    page(&theme, "Rusty Terminal", &lines, &[KeyCode::Enter, KeyCode::Esc])?;
+
+    // A running program can't delete itself, so a helper waits a moment and then removes it.
+    let dir = exe().parent().map(|dir| dir.display().to_string()).unwrap_or_default();
+    let script = if dir.ends_with("Rusty Terminal") {
+        format!("timeout /t 2 /nobreak >nul & rmdir /s /q \"{dir}\"") // its own folder in Programs
+    } else {
+        format!("timeout /t 2 /nobreak >nul & cargo uninstall rusty-terminal >nul 2>&1 & del /f /q \"{}\" \"{dir}\\rusty-terminal.old*.exe\" >nul 2>&1", exe().display())
+    };
+    let _ = Command::new("cmd").args(["/c", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    Ok(())
+}

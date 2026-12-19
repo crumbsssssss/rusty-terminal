@@ -1,0 +1,962 @@
+// What Rusty Terminal's commands do: parsing what you type, running it,
+// Claude mode, and the /rust hook.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use ratatui::DefaultTerminal;
+use ratatui::style::Color;
+
+use crate::App;
+use crate::ask::Pick;
+use crate::ui::{ACCENT, BLUE, ERROR, TEXT};
+
+// Places the Rust Academy book may be; `book` opens the first one that exists.
+fn books() -> [PathBuf; 2] {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join(r"AppData\Local"));
+    [
+        home().join(r"rust-practice\rust-academy\index.html"),
+        local.join(r"Claude-Data\anthropicpbc.claude_fnn82j28hfe8t\scratch-workspaces\052b051d-034b-4a6e-9309-2856ce7addbb\8f58921a-714f-4192-9123-5f025aa4a27a\scratch-2026-12-17-efb5f0\rust-academy\index.html"),
+    ]
+}
+
+/// Commands that just run a program: (what you type, what it runs, usage line if it needs an argument).
+/// Anything typed after the command goes on the end, so `run -- 5` runs `cargo run -- 5`.
+const PROGRAMS: [(&str, &str, Option<&str>); 22] = [
+    ("new", "cargo new", Some("new NAME   e.g. new hello")),
+    ("run", "cargo run", None),
+    ("build", "cargo build", None),
+    ("release", "cargo build --release", None),
+    ("check", "cargo check", None),
+    ("test", "cargo test", None),
+    ("bench", "cargo bench", None),
+    ("fmt", "cargo fmt", None),
+    ("clippy", "cargo clippy", None),
+    ("clean", "cargo clean", None),
+    ("doc", "cargo doc --open", None),
+    ("add", "cargo add", Some("add CRATE   e.g. add rand")),
+    ("remove", "cargo remove", Some("remove CRATE   e.g. remove rand")),
+    ("update", "cargo update", None),
+    ("tree", "cargo tree", None),
+    ("search", "cargo search", Some("search WORDS   e.g. search json")),
+    ("install", "cargo install", Some("install CRATE   e.g. install ripgrep")),
+    ("explain", "rustc --explain", Some("explain CODE   e.g. explain E0382")),
+    ("version", "rustc --version; cargo --version; rustup --version", None),
+    ("rustup", "rustup update", None),
+    ("git", "git", Some("git WORDS   e.g. git status")),
+    ("pwd", "(Get-Location).Path", None),
+];
+
+/// Every Rusty command for the suggestion list: (name, what to type after it, what it does).
+/// Words in CAPITALS are what you fill in, e.g. new NAME means type new hello.
+pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
+    ("help", "", "Show all the commands"),
+    ("clear", "", "Clear the screen"),
+    ("exit", "", "Close Rusty Terminal"),
+    ("quit", "", "Close Rusty Terminal"),
+    ("book", "", "Open your Rust Academy book"),
+    ("claude", "", "Open Claude Code here (type rust there to come back)"),
+    ("claudemode", "", "Same as claude"),
+    ("rust", "", "Come back to rust mode"),
+    ("cd", "FOLDER", "Go into a folder (cd .. goes back up)"),
+    ("new", "NAME", "Make a new project"),
+    ("run", "", "Build your project and start it"),
+    ("build", "", "Build your project"),
+    ("release", "", "Build a fast, final version"),
+    ("check", "", "Look for mistakes without building"),
+    ("test", "", "Run your tests"),
+    ("bench", "", "Time how fast your code is"),
+    ("fmt", "", "Make your code neat"),
+    ("clippy", "", "Get tips to make your code better"),
+    ("clean", "", "Delete the build files"),
+    ("doc", "", "Make the docs and open them"),
+    ("add", "CRATE", "Add a crate (a library) to your project"),
+    ("remove", "CRATE", "Take a crate out of your project"),
+    ("update", "", "Get newer versions of your crates"),
+    ("tree", "", "Show which crates use which"),
+    ("search", "WORDS", "Find crates on crates.io"),
+    ("install", "CRATE", "Install a program made in Rust"),
+    ("explain", "CODE", "Explain an error code, e.g. explain E0382"),
+    ("version", "", "Show your Rust version"),
+    ("rustup", "", "Update Rust"),
+    ("git", "WORDS", "Run git, e.g. git status"),
+    ("pwd", "", "Show which folder you are in"),
+    ("askclaude", "QUESTION", "Ask Claude; it sees your screen, files and notes"),
+    ("ask", "QUESTION", "Same as askclaude"),
+    ("model", "", "Pick which Claude model ask uses"),
+    ("effort", "", "Pick how hard Claude thinks"),
+    ("usage", "", "Show your 5-hour and weekly Claude limits"),
+    ("theme", "NAME", "Change the colours (type theme to see them all)"),
+    ("changelog", "", "What is new in each version"),
+    ("credits", "", "Who made Rusty Terminal"),
+    ("update", "", "Get the newest version of Rusty"),
+    ("guide", "", "Show the first-time guide again"),
+    ("why", "", "Claude explains your last error simply, without fixing it for you"),
+    ("newchat", "", "Start a new chat with Claude (it forgets the old one)"),
+    ("ultracode", "on/off", "Turn Ultracode on or off"),
+    ("fastmode", "on/off", "Turn fast mode on or off"),
+    ("notes", "", "Open NOTES.md in Notepad to plan your project"),
+    ("note", "TEXT", "Add a line to NOTES.md"),
+    // The real Rust tools, typed in full. These are not Rusty shortcuts: they run as normal shell commands.
+    ("cargo", "", "Rust's build tool (shows its help)"),
+    ("cargo new", "NAME", "Make a new project in a new folder"),
+    ("cargo init", "", "Make a project in this folder"),
+    ("cargo build", "", "Build your project"),
+    ("cargo build --release", "", "Build a fast, final version"),
+    ("cargo run", "", "Build your project and start it"),
+    ("cargo check", "", "Look for mistakes without building"),
+    ("cargo test", "", "Run your tests"),
+    ("cargo bench", "", "Time how fast your code is"),
+    ("cargo doc", "", "Make the docs (add --open to see them)"),
+    ("cargo clean", "", "Delete the build files"),
+    ("cargo add", "CRATE", "Add a crate to your project"),
+    ("cargo remove", "CRATE", "Take a crate out of your project"),
+    ("cargo update", "", "Get newer versions of your crates"),
+    ("cargo search", "WORDS", "Find crates on crates.io"),
+    ("cargo install", "CRATE", "Install a program made in Rust"),
+    ("cargo uninstall", "CRATE", "Remove a program you installed"),
+    ("cargo fmt", "", "Make your code neat"),
+    ("cargo clippy", "", "Get tips to make your code better"),
+    ("cargo fix", "", "Let cargo fix warnings for you"),
+    ("cargo tree", "", "Show which crates use which"),
+    ("cargo publish", "", "Share your crate on crates.io"),
+    ("cargo package", "", "Pack your crate into one file"),
+    ("cargo login", "", "Sign in to crates.io"),
+    ("cargo logout", "", "Sign out of crates.io"),
+    ("cargo owner", "", "Choose who can publish your crate"),
+    ("cargo yank", "", "Hide a published version from new projects"),
+    ("cargo vendor", "", "Copy all crates' code into your project"),
+    ("cargo fetch", "", "Download the crates without building"),
+    ("cargo generate-lockfile", "", "Make a new Cargo.lock"),
+    ("cargo metadata", "", "Print project info (for other tools)"),
+    ("cargo locate-project", "", "Show where Cargo.toml is"),
+    ("cargo pkgid", "", "Show your project's full name"),
+    ("cargo rustc", "", "Build with extra compiler settings"),
+    ("cargo rustdoc", "", "Make docs with extra settings"),
+    ("cargo report", "", "Show notes about the last build"),
+    ("cargo info", "CRATE", "Show details about a crate"),
+    ("cargo config", "", "Show cargo's settings (nightly only)"),
+    ("cargo help", "", "Get help for cargo"),
+    ("cargo version", "", "Show cargo's version"),
+    ("cargo -V", "", "Show cargo's version"),
+    ("cargo --version", "", "Show cargo's version"),
+    ("rustc", "FILE", "Turn one .rs file into a program"),
+    ("rustc --version", "", "Show the compiler's version"),
+    ("rustc --explain", "CODE", "Explain an error code"),
+    ("rustc -O", "FILE", "Make a fast program from one file"),
+    ("rustc --edition", "2024 FILE", "Use a chosen Rust edition"),
+    ("rustc --emit", "asm FILE", "Show the machine code"),
+    ("rustc -o", "NAME FILE", "Choose the program's name"),
+    ("rustc --test", "FILE", "Build the file's tests"),
+    ("rustc --crate-type", "lib FILE", "Make a library, not a program"),
+    ("rustup update", "", "Update Rust to the newest version"),
+    ("rustup show", "", "Show which Rust you are using"),
+    ("rustup default", "TOOLCHAIN", "Pick which Rust to use, e.g. stable"),
+    ("rustup toolchain list", "", "List the Rusts you have"),
+    ("rustup toolchain install", "TOOLCHAIN", "Install a Rust, e.g. nightly"),
+    ("rustup toolchain uninstall", "TOOLCHAIN", "Remove a Rust"),
+    ("rustup target list", "", "List systems you can build for"),
+    ("rustup target add", "TARGET", "Add a system to build for"),
+    ("rustup target remove", "TARGET", "Remove a system"),
+    ("rustup component list", "", "List extra tools (clippy, rustfmt...)"),
+    ("rustup component add", "NAME", "Add an extra tool"),
+    ("rustup component remove", "NAME", "Remove an extra tool"),
+    ("rustup doc", "", "Open Rust's docs (no internet needed)"),
+    ("rustup doc --book", "", "Open the Rust book"),
+    ("rustup doc --std", "", "Open the standard library docs"),
+    ("rustup self update", "", "Update rustup itself"),
+    ("rustup override set", "TOOLCHAIN", "Use a Rust in this folder only"),
+    ("rustup override unset", "", "Stop using this folder's own Rust"),
+    ("rustup run", "TOOLCHAIN COMMAND", "Run a command with a chosen Rust"),
+    ("rustup which", "TOOL", "Show where a tool is, e.g. rustc"),
+    ("rustup check", "", "Check for Rust updates"),
+    ("rustdoc", "FILE", "Make docs for one file"),
+    ("rustfmt", "FILE", "Make one file neat"),
+    ("cargo-clippy", "", "Clippy itself (cargo clippy runs it)"),
+];
+
+/// How many single-letter changes (add, remove, swap one letter) turn `a` into `b`.
+/// This is the Levenshtein distance; it powers "did you mean".
+pub(crate) fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    // `row[j]` = changes needed between the part of `a` seen so far and the first j letters of `b`.
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let replace = diagonal + usize::from(ca != *cb);
+            diagonal = row[j + 1];
+            row[j + 1] = replace.min(row[j] + 1).min(row[j + 1] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// The command closest to a misspelled word (at most 2 changes away), if any.
+pub(crate) fn closest(word: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    let word = word.trim_start_matches('/');
+    if word.chars().count() < 3 {
+        return None; // short words like "ls" are near too many commands
+    }
+    COMMANDS
+        .iter()
+        .map(|command| (distance(word, command.0), command))
+        .filter(|(d, _)| *d <= 2)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, command)| command)
+}
+
+/// How to type a command, e.g. "new <name> [--lib]".
+pub(crate) fn syntax(&(name, args, _): &(&str, &str, &str)) -> String {
+    if args.is_empty() { name.to_string() } else { format!("{name} {}", fill_in(args)) }
+}
+
+/// Words you fill in, written in CAPITALS in the command table, are shown as "(question)".
+pub(crate) fn fill_in(args: &str) -> String {
+    let blank = |word: &str| word.len() > 1 && word.chars().all(|c| c.is_ascii_uppercase());
+    args.split(' ').map(|word| if blank(word) { format!("({})", word.to_lowercase()) } else { word.to_string() }).collect::<Vec<_>>().join(" ")
+}
+
+/// What `why` asks. It teaches instead of fixing: the learner writes the code.
+const WHY: &str = "Look at the last error on my screen. In simple words for a Rust beginner: \
+what does it mean, which file and line is it about, and what should I change? \
+Give a hint or a tiny example, but don't write the fixed code for me. If there's no error, say so.";
+
+pub(crate) const HELP: &[&str] = &[
+    "Type a command, e.g. run. Press Tab to see them all. Words in (brackets) are yours to fill in.",
+    "Projects:",
+    "  new NAME          make a new project, e.g. new hello",
+    "  run               build your project and start it",
+    "  build  release    build it (release = a fast, final version)",
+    "  check  test       look for mistakes, or run your tests",
+    "  bench  clean      time your code, or delete the build files",
+    "Code quality:",
+    "  fmt  clippy       make your code neat, or get tips",
+    "  explain CODE      explain an error code, e.g. explain E0382",
+    "  doc               make the docs and open them",
+    "Crates (libraries):",
+    "  add CRATE         add one            remove CRATE     take one out",
+    "  search WORDS      find one           install CRATE    install a program",
+    "  update  tree      get newer ones, or show what uses what",
+    "Rust itself:",
+    "  version  rustup   show your Rust version, or update Rust",
+    "  book              open your Rust Academy book",
+    "Claude:",
+    "  claude            open Claude Code (type rust there to come back)",
+    "  ask QUESTION      ask Claude; it sees your screen, files and notes, and remembers the chat",
+    "  theme NAME        change the colours (type theme to see them all)",
+    "  changelog         what is new in each version",
+    "  credits           who made Rusty Terminal",
+    "  update            get the newest version of Rusty",
+    "  guide             show the first-time guide again",
+    "  why               Claude explains your last error in simple words (you fix it)",
+    "  newchat           start a new chat (Claude forgets the old one)",
+    "  usage             your 5-hour and weekly Claude limits",
+    "  model  effort     pick Claude's model, or how hard it thinks",
+    "Plans:",
+    "  notes             open NOTES.md in Notepad to plan your project",
+    "  note TEXT         add a line to NOTES.md",
+    "All Rust tools:",
+    "  cargo rustc rustup  type one and see every command in the Tab list",
+    "Other:",
+    "  cd FOLDER         go into a folder (cd .. goes back up)",
+    "  pwd  git WORDS    show the folder, or run git",
+    "  anything else     runs as a PowerShell command",
+    "  clear  exit       clear the screen, or close",
+    "  Ctrl+R            search the commands you typed before",
+    "  Ctrl+A            select what you typed (type to replace it, Ctrl+C to copy it)",
+    "  Esc               stop Claude while it answers",
+];
+
+/// What one line of input asks for.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Action {
+    Limits,
+    NewChat,
+    Theme(String),
+    Why,
+    Guide,
+    Changelog,
+    Update,
+    Credits,
+    Switch(&'static str, Option<bool>), // ultracode or fast: on, off, or None to flip it
+    Help,
+    Clear,
+    Exit,
+    Claude,
+    Rust,
+    Book,
+    /// askclaude: a question for Claude, answered in Rusty's output.
+    Ask(String),
+    /// model / effort: choose what ask uses.
+    Model,
+    Effort,
+    /// notes: open NOTES.md in Notepad. note TEXT: add a line to it.
+    Notes,
+    Note(String),
+    Cd(String),
+    Shell(String),
+    /// A command was typed without the argument it needs; holds the usage line.
+    Usage(&'static str),
+    Unknown(String),
+}
+
+/// Turns what the user typed into an Action.
+pub(crate) fn parse(input: &str) -> Action {
+    let input = input.trim();
+    let (word, arg) = match input.split_once(' ') {
+        Some((word, arg)) => (word, arg.trim()),
+        None => (input, ""),
+    };
+    // The "/" is optional: `/run` and `run` are the same command.
+    let cmd = word.strip_prefix('/').unwrap_or(word);
+    match cmd {
+        "help" => return Action::Help,
+        "clear" => return Action::Clear,
+        "exit" | "quit" => return Action::Exit,
+        "claude" | "claudemode" => return Action::Claude,
+        "rust" => return Action::Rust,
+        "book" => return Action::Book,
+        "cd" => return Action::Cd(arg.trim_matches(['"', '\'']).to_string()),
+        "askclaude" | "ask" if arg.is_empty() => return Action::Usage("ask QUESTION   e.g. ask what does &mut mean?"),
+        "askclaude" | "ask" => return Action::Ask(arg.to_string()),
+        "model" => return Action::Model,
+        "effort" => return Action::Effort,
+        "usage" => return Action::Limits,
+        "newchat" => return Action::NewChat,
+        "why" => return Action::Why,
+        "guide" => return Action::Guide,
+        "changelog" => return Action::Changelog,
+        "credits" => return Action::Credits,
+        "update" | "upgrade" => return Action::Update,
+        "theme" => return Action::Theme(arg.to_lowercase()),
+        "ultracode" | "fastmode" | "fast" => {
+            let name = if cmd == "ultracode" { "ultracode" } else { "fast" };
+            let on = match arg {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None, // no word: flip it
+            };
+            return Action::Switch(name, on);
+        }
+        "notes" => return Action::Notes,
+        "note" if arg.is_empty() => return Action::Usage("note TEXT   e.g. note use a Vec for the scores"),
+        "note" => return Action::Note(arg.to_string()),
+        // `rustup` alone is the update shortcut; `rustup show` etc. run as typed.
+        "rustup" if !arg.is_empty() => return Action::Shell(input.to_string()),
+        _ => {}
+    }
+    match PROGRAMS.iter().find(|(name, _, _)| *name == cmd) {
+        Some((_, _, Some(usage))) if arg.is_empty() => Action::Usage(usage),
+        Some((_, program, _)) if arg.is_empty() => Action::Shell(program.to_string()),
+        Some((_, program, _)) => Action::Shell(format!("{program} {arg}")),
+        // With a "/" it was meant as a Rusty command; without one it's a normal shell line like `dir`.
+        None if word.starts_with('/') => Action::Unknown(word.to_string()),
+        None => Action::Shell(input.to_string()),
+    }
+}
+
+/// The user's home folder, e.g. C:\Users\you.
+pub(crate) fn home() -> PathBuf {
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()))
+}
+
+/// Where `cd <dir>` should go: no folder or ~ means home, and ~\x means a folder inside home.
+fn cd_target(dir: &str) -> PathBuf {
+    if dir.is_empty() || dir == "~" {
+        return home();
+    }
+    match dir.strip_prefix("~/").or_else(|| dir.strip_prefix("~\\")) {
+        Some(rest) => home().join(rest),
+        None => PathBuf::from(dir),
+    }
+}
+
+/// The folder Claude Code starts in. Claude asks "Is this a project you trust?" for each folder, and for the
+/// home folder it forgets the answer after every session. So home (or a folder above it, or a drive root)
+/// becomes home\rust-practice, where "Yes" is remembered. Any other folder is used as it is.
+fn claude_folder(cwd: &Path, home: &Path) -> PathBuf {
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase()); // Windows ignores case in paths
+    if lower(home).starts_with(lower(cwd)) || cwd.parent().is_none() {
+        home.join("rust-practice")
+    } else {
+        cwd.to_path_buf()
+    }
+}
+
+/// claude_folder() for the current folder, made if it doesn't exist yet.
+pub(crate) fn claude_dir() -> io::Result<PathBuf> {
+    let folder = claude_folder(&std::env::current_dir()?, &home());
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+/// The notes file for your project, in the current folder.
+pub(crate) const NOTES: &str = "NOTES.md";
+
+/// What a new NOTES.md starts with.
+const NOTES_TEMPLATE: &str = "# My project notes\n\n## Project idea\n- \n\n## Next steps\n- \n\n## Questions\n- \n";
+
+/// note TEXT: adds "- TEXT" as a new last line of the notes file (made if missing).
+fn append_note(path: &Path, text: &str) -> io::Result<()> {
+    use std::io::Write;
+    // If the file doesn't end with a newline, start one, so the note gets its own line.
+    let needs_newline = std::fs::read(path).is_ok_and(|bytes| !bytes.is_empty() && !bytes.ends_with(b"\n"));
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{}- {text}", if needs_newline { "\n" } else { "" })
+}
+
+/// Rusty Terminal's own folder, where the log for Claude and the /rust flag live.
+/// Is Claude Code on this computer? (claude.exe in the usual place or on the PATH.)
+pub(crate) fn claude_installed() -> bool {
+    let usual = home().join(".local").join("bin").join("claude.exe");
+    let on_path = std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| ["claude.exe", "claude.cmd"].iter().any(|name| dir.join(name).exists()))
+    });
+    usual.exists() || on_path
+}
+
+impl App {
+    /// The first-time guide: how to start with Rust here, and how Claude can help.
+    pub(crate) fn guide(&mut self) {
+        let lines = [
+            "Welcome to Rusty Terminal, a terminal made for learning Rust!",
+            "",
+            "Make your first Rust program in 3 steps:",
+            "  1. new hello    makes a project called hello",
+            "  2. cd hello     goes into its folder",
+            "  3. run          builds it and runs it",
+            "Your code is in hello\\src\\main.rs. Change it, save, and type run again.",
+            "",
+            "Tips: Tab shows every command · you can click things · Ctrl+R finds old commands · theme changes the colours",
+        ];
+        lines.iter().for_each(|line| self.say(line, ACCENT));
+        self.say("", ACCENT);
+        if claude_installed() {
+            self.say("✓ Claude Code is on this computer. With a Claude Pro or Max plan it helps you learn Rust:", ACCENT);
+            self.say("  ask (question)   ask anything, e.g. ask what is a Vec?", ACCENT);
+            self.say("  why              Claude explains your last error simply", ACCENT);
+            self.say("  Ask Claude about this   click it under any error", ACCENT);
+            self.say("  claude           open Claude Code itself (type rusty to come back)", ACCENT);
+        } else {
+            self.say("Claude Code isn't on this computer. If you have Claude Pro, install Claude Code", ACCENT);
+            self.say("and Rusty will use it to help you with Rust: ask, why, and Ask Claude under errors.", ACCENT);
+        }
+        self.say("", ACCENT);
+        self.say("Type guide to see this again, or help for every command.", ACCENT);
+    }
+}
+
+/// Notes one line about the screen in rusty-log.txt (it is replaced each time), to help fix problems.
+pub(crate) fn log(line: &str) {
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(data_dir().join("rusty-log.txt"), format!("{line}\n"));
+}
+
+/// What changed in each version, newest first (shown by `changelog`).
+const CHANGELOG: [(&str, &[&str]); 11] = [
+    ("1.7.1", &["Rusty is on GitHub under the MIT license", "No more folders that only work on Crumbs' computer"]),
+    ("1.7.0", &["Updates: Rusty tells you when a new version is out", "Type update (or click the notice), pick Update now or Not now, and watch the percent bar"]),
+    ("1.6.1", &["Rusty Terminal Setup.exe: send it to friends, double-click it, and it installs everything", "The program file shows Rusty's logo"]),
+    ("1.6.0", &["Setup page (rusty-terminal --setup): shortcuts, profile, and finds Rust and Claude Code", "Rusty is in Windows Installed apps, with its own uninstall page", "Own taskbar button with the logo, in your theme's colours", "changelog and credits commands"]),
+    ("1.5", &["The >_ logo as a real picture at the top, sized to your font", "Desktop and Start menu shortcuts whose icon follows the theme", "The tab is called Rusty, and the gear emoji is gone", "Scrollbar and mouse wheel in the command list", "A first-time guide (type guide to see it again)"]),
+    ("1.4", &["15 themes: claude, rust, ocean, light, dark, forest, grape, matrix, sunset, midnight, coffee, candy, neon, gold, snow", "The window's edges take the theme's colour"]),
+    ("1.3.6", &["Ask Claude about this under every error"]),
+    ("1.3.4", &["Themes, Ctrl+R history search, and click an error's --> line to open the file in VS Code"]),
+    ("1.3", &["Click everything: commands, lists, the input and the model and effort", "why: Claude explains your last error simply", "Claude's star spinner, smoother"]),
+    ("1.2", &["Red errors with an x, did-you-mean, simpler syntax", "ultracode and fastmode, usage with your 5-hour and weekly limits", "ask remembers your model, effort and the chat"]),
+    ("1.0", &["Rusty Terminal: a terminal for learning Rust, with Claude to help"]),
+];
+
+pub(crate) fn data_dir() -> PathBuf {
+    home().join(".rusty-terminal")
+}
+
+impl App {
+    /// Does one Action. Returns true when the app should quit.
+    pub(crate) fn handle(&mut self, action: Action, terminal: &mut DefaultTerminal) -> io::Result<bool> {
+        match action {
+            Action::Exit => return Ok(true),
+            // Indented help lines start with command names, which ui.rs shows in blue.
+            Action::Help => HELP.iter().for_each(|line| self.say(&fill_in(line), if line.starts_with("  ") { BLUE } else { TEXT })),
+            Action::Clear => self.lines.clear(),
+            Action::Rust => self.say("You're already in rust mode.", ACCENT),
+            Action::Claude => self.open_claude(terminal)?,
+            // ask uses the saved model and effort; change them with the model and effort commands.
+            Action::Ask(question) => self.ask_claude(&question),
+            // why: a fixed question about the error on screen (Claude sees the last 100 lines).
+            Action::Why => self.ask_claude(WHY),
+            Action::Guide => self.guide(),
+            Action::Changelog => {
+                self.say("What's new in Rusty Terminal (newest first):", ACCENT);
+                for (version, changes) in CHANGELOG {
+                    self.say(&format!("v{version}"), BLUE);
+                    changes.iter().for_each(|change| self.say(&format!("  • {change}"), Color::White));
+                }
+            }
+            Action::Update => {
+                if self.busy() {
+                    return Ok(false);
+                }
+                match crate::update::latest() {
+                    Err(why) => self.say(&format!("Couldn't check for updates: {why}."), ERROR),
+                    Ok(release) if !crate::update::is_newer(&release.version) => {
+                        self.say(concat!("You have the newest version (v", env!("CARGO_PKG_VERSION"), ")."), ACCENT)
+                    }
+                    Ok(release) => {
+                        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+                        ratatui::restore();
+                        if crate::update::run(&self.theme, &release, false)? {
+                            return Ok(true); // close; main starts the new version
+                        }
+                        *terminal = ratatui::init();
+                        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+                        crate::ui::window_background(&self.theme);
+                        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Rusty"));
+                        self.logo_dirty = true;
+                        terminal.clear()?;
+                        self.say("No update for now. Type update whenever you want it.", ACCENT);
+                    }
+                }
+            }
+            Action::Credits => {
+                self.say(concat!("Rusty Terminal v", env!("CARGO_PKG_VERSION")), ACCENT);
+                self.say("Made by Crumbs, who built everything.", ACCENT);
+                self.say("A terminal for learning Rust, with Claude to help when you get stuck.", ACCENT);
+            }
+            Action::Theme(name) => match crate::ui::THEMES.iter().find(|(theme, _)| *theme == name) {
+                Some((theme, _)) => {
+                    self.theme = theme.to_string();
+                    crate::ui::window_background(theme);
+                    let icon = crate::logo::update_icons(theme, false); // the icon and shortcuts follow the theme
+                    crate::taskbar::apply(&icon); // and the taskbar button
+                    self.logo_dirty = true;
+                    let _ = std::fs::create_dir_all(data_dir());
+                    let _ = std::fs::write(data_dir().join("theme.txt"), theme);
+                    self.say(&format!("Theme: {theme}"), ACCENT);
+                }
+                None => {
+                    self.say("Pick a theme, e.g. theme rust:", ACCENT);
+                    for (theme, about) in crate::ui::THEMES {
+                        self.say(&format!("  {theme:<8} {about}"), BLUE);
+                    }
+                }
+            },
+            Action::NewChat => {
+                let _ = std::fs::remove_file(crate::ask::chat_path());
+                self.say("New chat: Claude forgets what you asked before.", ACCENT);
+            }
+            Action::Model => self.open_picker(Pick::Model, None),
+            Action::Effort => self.open_picker(Pick::Effort, None),
+            Action::Limits => match crate::ask::usage_line() {
+                Some(line) => self.say(&line, ACCENT),
+                None => self.say("No usage yet: it updates each time you ask Claude something.", ACCENT),
+            },
+            Action::Switch(name, on) => match crate::ask::switch(name, on) {
+                Ok(on) => self.say(&format!("{} {}", if name == "fast" { "Fast mode" } else { "Ultracode" }, if on { "on" } else { "off" }), ACCENT),
+                Err(e) => self.say(&format!("x Could not save the setting: {e}"), ERROR),
+            },
+            Action::Notes => self.open_notes(),
+            Action::Note(text) => match append_note(Path::new(NOTES), &text) {
+                Ok(()) => self.say(&format!("Added to {NOTES}: - {text}"), ACCENT),
+                Err(e) => self.say(&format!("Could not write {NOTES}: {e}"), Color::LightRed),
+            },
+            Action::Book => match books().iter().find(|path| path.exists()) {
+                // PowerShell writes a ' inside '...' as ''.
+                Some(path) => self.shell(&format!("Start-Process '{}'", path.display().to_string().replace('\'', "''"))),
+                None => {
+                    self.say("Could not find the Rust Academy book. Looked in:", Color::LightRed);
+                    books().iter().for_each(|path| self.say(&format!("  {}", path.display()), Color::LightRed));
+                }
+            },
+            Action::Cd(dir) => {
+                if let Err(e) = std::env::set_current_dir(cd_target(&dir)) {
+                    self.say(&format!("cd: {dir}: {e}"), Color::LightRed);
+                }
+            }
+            Action::Shell(cmd) => self.shell(&cmd),
+            Action::Usage(usage) => self.say(&format!("This command needs more. Usage: {usage}"), Color::Yellow),
+            Action::Unknown(cmd) => {
+                let word = cmd.trim_start_matches('/');
+                match closest(word) {
+                    Some(command) => self.say(
+                        &format!("x Unknown command '{word}'. Did you mean {}?  Usage: {}", command.0, syntax(command)),
+                        ERROR,
+                    ),
+                    None => self.say(&format!("x Unknown command '{word}'. Type help to see them all."), ERROR),
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Starts a PowerShell command in the background; main.rs shows its output as it comes.
+    fn shell(&mut self, cmd: &str) {
+        if self.busy() {
+            return;
+        }
+        match crate::runner::start(cmd) {
+            Ok(running) => self.running = Some(running),
+            Err(e) => self.say(&format!("Could not start PowerShell: {e}"), Color::LightRed),
+        }
+    }
+
+    /// True (and says so) when a program is already running.
+    /// Only one program at a time, so it is clear where typed lines and output belong.
+    pub(crate) fn busy(&mut self) -> bool {
+        if self.running.is_some() {
+            self.say("A program is still running. Wait for it, or press Ctrl+C to stop it.", Color::Yellow);
+        }
+        self.running.is_some()
+    }
+
+    /// notes: opens NOTES.md (made from a small template if missing) in Windows Notepad.
+    fn open_notes(&mut self) {
+        let path = Path::new(NOTES);
+        if !path.exists() {
+            if let Err(e) = std::fs::write(path, NOTES_TEMPLATE) {
+                return self.say(&format!("Could not make {NOTES}: {e}"), Color::LightRed);
+            }
+        }
+        // Notepad gets its own window; we don't wait for it to close.
+        match Command::new("notepad.exe").arg(path).spawn() {
+            Ok(_) => self.say(&format!("Opened {NOTES} in Notepad. Save it there; ask reads it."), ACCENT),
+            Err(e) => self.say(&format!("Could not open Notepad: {e}"), Color::LightRed),
+        }
+    }
+
+    /// Claude mode: Claude Code (with all its own commands) takes over this window.
+    /// Typing rusty (or /exit) in Claude brings Rusty Terminal back.
+    fn open_claude(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        // Claude takes over the whole window, so a running program's output would get mixed in.
+        if self.busy() {
+            return Ok(());
+        }
+        // Save the screen so Claude can read what happened here, and give Claude a rust command.
+        let dir = data_dir();
+        std::fs::create_dir_all(&dir)?;
+        let log = dir.join("log.txt");
+        let text: String = self.lines.iter().map(|(line, _)| format!("{line}\n")).collect();
+        std::fs::write(&log, text)?;
+
+        let note = format!(
+            "The user switched here from Rusty Terminal, their Rust terminal app (\"rust mode\"). Everything it \
+             showed this session (their commands and output, including compiler errors) is in {}. Read that \
+             file when they ask about what happened there. They are learning Rust: explain simply. To go back to rust mode \
+             they type rusty or /rusty (or /exit).",
+            log.display()
+        );
+        // A hook that runs this same program when a prompt is sent: on rust it drops a flag file.
+        // The settings go in a file: passed as text on the command line, Windows mangles the quotes.
+        let flag = dir.join("go-rust");
+        let _ = std::fs::remove_file(&flag);
+        let settings = dir.join("claude-settings.json");
+        let mut json = hook_settings(&std::env::current_exe()?.display().to_string());
+        if crate::ask::is_on("fast") {
+            json = json.replacen('{', r#"{"fastMode":true,"#, 1);
+        }
+        std::fs::write(&settings, json)?;
+
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+        crate::ui::window_background("claude"); // Claude Code uses the window's own colours
+        ratatui::restore();
+        // Claude switches the window's keyboard into special modes; save them so we can put them back.
+        let input_mode = console_input_mode();
+        let folder = claude_dir()?;
+        // Say why when it isn't the current folder: Claude can't remember trusting the home folder.
+        let why = if std::env::current_dir().ok() == Some(folder.clone()) { "" } else { " (not home, so Claude remembers you trust it)" };
+        println!("Claude mode in {}{why}. All of Claude's commands work here. Type rusty to go back.\n", folder.display());
+        let start = |program: &Path| {
+            Command::new(program)
+                .current_dir(&folder)
+                .arg("--settings")
+                .arg(&settings)
+                .arg("--append-system-prompt")
+                .arg(&note)
+                .env("FORCE_COLOR", "3") // full colour, even if Claude can't tell the terminal supports it
+                .env("COLORTERM", "truecolor")
+                .spawn()
+        };
+        // Claude's installer puts it in ~\.local\bin, which isn't always on PATH.
+        let local = home().join(".local").join("bin").join("claude.exe");
+        let result = start("claude".as_ref())
+            .or_else(|e| if local.exists() { start(&local) } else { Err(e) })
+            .and_then(|mut claude| loop {
+                // Wait for Claude to exit by itself (/exit), or close it when rusty was typed.
+                if claude.try_wait()?.is_some() {
+                    return Ok(());
+                }
+                if flag.exists() {
+                    let _ = std::fs::remove_file(&flag);
+                    claude.kill()?;
+                    claude.wait()?;
+                    return Ok(());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            });
+
+        // Claude may have been closed mid-way, so undo the keyboard and mouse modes it left on.
+        reset_terminal(input_mode);
+        *terminal = ratatui::init();
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+        crate::ui::window_background(&self.theme);
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Rusty"));
+        self.logo_dirty = true; // the screen was cleared, so the logo picture too
+        terminal.clear()?;
+        // Throw away keys pressed while Claude was closing, so they don't land in the input box.
+        while ratatui::crossterm::event::poll(std::time::Duration::ZERO)? {
+            ratatui::crossterm::event::read()?;
+        }
+        match result {
+            Ok(()) => self.say("Back in rust mode.", ACCENT),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.say(
+                "Claude Code isn't installed (no `claude` command found). Get it from https://claude.com/claude-code",
+                Color::LightRed,
+            ),
+            Err(e) => self.say(&format!("Could not start Claude Code: {e}"), Color::LightRed),
+        }
+        Ok(())
+    }
+}
+
+/// The Windows console's keyboard (input) mode, so it can be put back after Claude changes it.
+fn console_input_mode() -> Option<u32> {
+    let handle = crossterm_winapi::Handle::current_in_handle().ok()?;
+    crossterm_winapi::ConsoleMode::from(handle).mode().ok()
+}
+
+/// Turns off the modes Claude leaves on when it is closed mid-way, which otherwise make keys
+/// arrive as codes like "[97;5u" and mouse moves like "[<35;24;41M":
+/// kitty keyboard keys, mouse tracking, focus and paste reports, special arrow keys,
+/// and puts the console's saved keyboard mode back.
+fn reset_terminal(input_mode: Option<u32>) {
+    use std::io::Write;
+    let codes = concat!(
+        "\x1b[=0;1u\x1b[<10u",                                     // kitty keyboard: no flags, pop its stack
+        "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l", // mouse tracking off
+        "\x1b[?1004l\x1b[?2004l",                                  // focus and paste reports off
+        "\x1b[?1l\x1b>\x1b[>4;0m",                                 // normal arrow keys and keypad
+        "\x1b[?25h",                                               // show the cursor
+    );
+    let mut out = io::stdout();
+    let _ = out.write_all(codes.as_bytes());
+    let _ = out.flush();
+    if let (Some(mode), Ok(handle)) = (input_mode, crossterm_winapi::Handle::current_in_handle()) {
+        let _ = crossterm_winapi::ConsoleMode::from(handle).set_mode(mode);
+    }
+}
+
+/// The --settings JSON for Claude: each prompt is sent to `"<exe>" --rust-hook`,
+/// and Claude's status line (under the input box) comes from `"<exe>" --statusline`.
+fn hook_settings(exe: &str) -> String {
+    // The commands go inside JSON strings, so \ and " must be escaped there.
+    let escape = |text: String| text.replace('\\', "\\\\").replace('"', "\\\"");
+    let hook = escape(format!("\"{exe}\" --rust-hook"));
+    let status = escape(format!("\"{exe}\" --statusline"));
+    format!(
+        r#"{{"hooks":{{"UserPromptSubmit":[{{"hooks":[{{"type":"command","command":"{hook}"}}]}}]}},"statusLine":{{"type":"command","command":"{status}"}}}}"#
+    )
+}
+
+/// Run by Claude Code to draw its status line while in Claude mode.
+pub(crate) fn status_line() -> io::Result<()> {
+    // Claude sends session info as JSON on stdin: the cost so far, and (in newer versions) your limits.
+    let mut text = String::new();
+    io::Read::read_to_string(&mut io::stdin(), &mut text)?;
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let mut line = String::from("Rusty Terminal · type rusty to go back");
+    let window = &json["context_window"];
+    if let (Some(input), Some(output)) = (window["total_input_tokens"].as_u64(), window["total_output_tokens"].as_u64()) {
+        line += &format!(" · {} tokens", input + output);
+    }
+    if let Some(usd) = json["cost"]["total_cost_usd"].as_f64() {
+        line += &format!(" · ${usd:.4}");
+    }
+    let limits = &json["rate_limits"];
+    match (limits["five_hour"]["used_percentage"].as_f64(), limits["seven_day"]["used_percentage"].as_f64()) {
+        (Some(five), Some(week)) => line += &format!(" · 5h {five:.0}% · week {week:.0}%"),
+        _ => {
+            if let Some(usage) = crate::ask::usage_line() {
+                line += &format!(" · {usage}");
+            }
+        }
+    }
+    println!("{line}");
+    Ok(())
+}
+
+/// Run by Claude Code's hook (see open_claude) each time a prompt is sent in Claude mode.
+/// On rust it leaves a flag for Rusty Terminal and blocks the prompt (exit code 2), so no message reaches Claude.
+pub(crate) fn rust_hook() -> io::Result<()> {
+    let mut json = String::new();
+    io::Read::read_to_string(&mut io::stdin(), &mut json)?;
+    if prompt_is_rust(&json) {
+        std::fs::write(data_dir().join("go-rust"), "")?;
+        eprintln!("Going back to rust mode...");
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+/// True when the hook's JSON says the prompt is `rust` or `/rust`.
+// shortcut: reads the "prompt" field by hand instead of a JSON library; fine for one short field.
+fn prompt_is_rust(json: &str) -> bool {
+    let prompt = json
+        .split("\"prompt\"")
+        .nth(1)
+        .and_then(|rest| rest.trim_start().strip_prefix(':'))
+        .and_then(|rest| rest.trim_start().strip_prefix('"'))
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or("");
+    // A typed newline or tab arrives as \n or \t inside the JSON.
+    let prompt = prompt.replace("\\n", " ").replace("\\r", " ").replace("\\t", " ");
+    let prompt = prompt.trim();
+    ["rust", "/rust", "rusty", "/rusty"].contains(&prompt) || prompt.starts_with("/rust ") || prompt.starts_with("/rusty ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slash_is_optional() {
+        for (with, without) in [("/run", "run"), ("/help", "help"), ("/claude", "claude"), ("/book", "book")] {
+            assert_eq!(parse(with), parse(without));
+        }
+        assert_eq!(parse("new hello"), Action::Shell("cargo new hello".into()));
+        assert_eq!(parse("version"), parse("/version"));
+    }
+
+    #[test]
+    fn parses_every_command() {
+        assert_eq!(parse("/help"), Action::Help);
+        assert_eq!(parse("/clear"), Action::Clear);
+        assert_eq!(parse("exit"), Action::Exit);
+        assert_eq!(parse("/quit"), Action::Exit);
+        assert_eq!(parse("/claude"), Action::Claude);
+        assert_eq!(parse("claudemode"), Action::Claude);
+        assert_eq!(parse("/rust"), Action::Rust);
+        assert_eq!(parse("/book"), Action::Book);
+        assert_eq!(parse("/run"), Action::Shell("cargo run".into()));
+        assert_eq!(parse("/run -- 5"), Action::Shell("cargo run -- 5".into()));
+        assert_eq!(parse("/new hello --lib"), Action::Shell("cargo new hello --lib".into()));
+        assert_eq!(parse("release"), Action::Shell("cargo build --release".into()));
+        assert_eq!(parse("/doc"), Action::Shell("cargo doc --open".into()));
+        assert_eq!(parse("/add rand"), Action::Shell("cargo add rand".into()));
+        assert_eq!(parse("/explain E0382"), Action::Shell("rustc --explain E0382".into()));
+        assert_eq!(parse("/git status"), Action::Shell("git status".into()));
+        assert_eq!(parse("git log --oneline"), Action::Shell("git log --oneline".into()));
+        assert_eq!(parse("ask what is a crate?"), Action::Ask("what is a crate?".into()));
+        assert_eq!(parse("/askclaude  why?"), Action::Ask("why?".into()));
+        assert_eq!(parse("model"), Action::Model);
+        assert_eq!(parse("fastmode on"), Action::Switch("fast", Some(true)));
+        assert_eq!(parse("ultracode off"), Action::Switch("ultracode", Some(false)));
+        assert_eq!(parse("fast"), Action::Switch("fast", None));
+        assert_eq!(parse("/effort"), Action::Effort);
+        assert_eq!(parse("notes"), Action::Notes);
+        assert_eq!(parse("note try a HashMap"), Action::Note("try a HashMap".into()));
+        assert_eq!(parse("rustup"), Action::Shell("rustup update".into()));
+        assert_eq!(parse("rustup show"), Action::Shell("rustup show".into()));
+        assert_eq!(parse("cargo build --release"), Action::Shell("cargo build --release".into()));
+        // Every Rusty command in the Tab-completion list is known, with or without the slash.
+        // (The full cargo/rustc/rustup entries are plain shell commands, so they are skipped.)
+        let tools = ["cargo", "rustc", "rustdoc", "rustfmt", "cargo-clippy"];
+        for (cmd, _, _) in COMMANDS.iter().filter(|(name, _, _)| !name.contains(' ') && !tools.contains(name)) {
+            assert!(!matches!(parse(&format!("/{cmd}")), Action::Unknown(_)), "{cmd}");
+            assert!(!matches!(parse(cmd), Action::Shell(s) if s == *cmd), "{cmd}");
+        }
+        // And every program command is in that list.
+        for (name, _, _) in PROGRAMS {
+            assert!(COMMANDS.iter().any(|(cmd, _, _)| *cmd == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn did_you_mean_finds_typos() {
+        assert_eq!(distance("buld", "build"), 1);
+        assert_eq!(distance("rnu", "run"), 2);
+        assert_eq!(distance("", "abc"), 3);
+        assert_eq!(distance("same", "same"), 0);
+        for (typo, meant) in [("buld", "build"), ("clipy", "clippy"), ("claud", "claude"), ("rnu", "run"), ("/tset", "test")] {
+            assert_eq!(closest(typo).map(|c| c.0), Some(meant), "{typo}");
+        }
+        assert_eq!(closest("cargos").map(|c| c.0), Some("cargo"));
+        assert_eq!(closest("rustcc").map(|c| c.0), Some("rustc"));
+        assert_eq!(closest("xyzzy"), None);
+        assert_eq!(closest("ls"), None);
+        assert_eq!(syntax(&("add", "<crate>", "")), "add <crate>");
+        assert_eq!(syntax(&("askclaude", "QUESTION", "")), "askclaude (question)");
+        assert_eq!(fill_in("NAME --lib"), "(name) --lib");
+    }
+
+    #[test]
+    fn missing_argument_shows_usage() {
+        for cmd in ["new", "/add", "/explain", "remove", "/search", "install", "git", "ask", "/askclaude", "note"] {
+            assert!(matches!(parse(cmd), Action::Usage(_)), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn note_adds_a_line() {
+        let path = std::env::temp_dir().join(format!("rusty-notes-test-{}.md", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        append_note(&path, "first").unwrap(); // makes the file
+        std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + "no newline at the end").unwrap();
+        append_note(&path, "second").unwrap(); // goes on its own line
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "- first\nno newline at the end\n- second\n");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn other_lines_run_in_the_shell() {
+        assert_eq!(parse("  dir  "), Action::Shell("dir".into()));
+        assert_eq!(parse("echo hi"), Action::Shell("echo hi".into()));
+        assert_eq!(parse("/nope"), Action::Unknown("/nope".into()));
+    }
+
+    #[test]
+    fn cd_goes_to_the_right_folder() {
+        assert_eq!(parse("cd \"my folder\""), Action::Cd("my folder".into()));
+        assert_eq!(parse("cd"), Action::Cd(String::new()));
+        assert_eq!(cd_target(""), home());
+        assert_eq!(cd_target("~"), home());
+        assert_eq!(cd_target("~/code"), home().join("code"));
+        assert_eq!(cd_target(".."), PathBuf::from(".."));
+    }
+
+    #[test]
+    fn claude_opens_in_a_project_folder_not_home() {
+        let home = Path::new(r"C:\Users\you");
+        let practice = home.join("rust-practice");
+        assert_eq!(claude_folder(home, home), practice);
+        assert_eq!(claude_folder(Path::new(r"c:\users\YOU"), home), practice); // other spelling, same folder
+        assert_eq!(claude_folder(Path::new(r"C:\Users"), home), practice); // above home
+        assert_eq!(claude_folder(Path::new(r"D:\"), home), practice); // a drive root
+        let project = Path::new(r"C:\Users\you\rust-practice\hello");
+        assert_eq!(claude_folder(project, home), project);
+    }
+
+    #[test]
+    fn hook_settings_json_is_escaped() {
+        let json = hook_settings(r"C:\My Apps\ferris.exe");
+        assert_eq!(
+            json,
+            r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"\"C:\\My Apps\\ferris.exe\" --rust-hook"}]}]},"statusLine":{"type":"command","command":"\"C:\\My Apps\\ferris.exe\" --statusline"}}"#
+        );
+    }
+
+    #[test]
+    fn spots_rust_prompt() {
+        assert!(prompt_is_rust(r#"{"session_id":"x","prompt":"/rust"}"#));
+        assert!(prompt_is_rust(r#"{"prompt": "/rust", "cwd":"C:\\"}"#));
+        assert!(prompt_is_rust(r#"{"prompt":"rust"}"#));
+        assert!(prompt_is_rust(r#"{"prompt":"/rusty"}"#));
+        assert!(prompt_is_rust(r#"{"prompt":"  rust\n"}"#));
+        assert!(!prompt_is_rust(r#"{"prompt":"/rustacean"}"#));
+        assert!(!prompt_is_rust(r#"{"prompt":"rustacean"}"#));
+        assert!(!prompt_is_rust(r#"{"prompt":"how do I learn rust"}"#));
+        assert!(!prompt_is_rust(r#"{"cwd":"rust"}"#));
+    }
+}

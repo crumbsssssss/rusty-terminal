@@ -1,0 +1,861 @@
+// The look of Rusty Terminal: colours and the screen layout.
+// The style follows Claude Code's terminal screen: no boxes, just text on the terminal's dark background.
+
+use ratatui::Frame;
+use ratatui::layout::Constraint::{Length, Min};
+use ratatui::layout::{Layout, Rect};
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use crate::App;
+use crate::ask::{EFFORTS, MODELS, Pick};
+
+// The colours, picked from Claude Code's screen. Change them here to restyle the whole app.
+pub const ACCENT: Color = Color::Rgb(215, 119, 87); // Claude's salmon: notices and the mode line
+pub const BLUE: Color = Color::Rgb(177, 185, 249); // highlighted words, like command names
+pub const TEXT: Color = Color::Rgb(220, 220, 220); // normal text
+pub const ERROR: Color = Color::Rgb(255, 107, 107); // errors: red bar and red text
+const DIM: Color = Color::Rgb(136, 136, 136); // paths, hints, descriptions, "└"
+const COMMAND_BG: Color = Color::Rgb(55, 55, 55); // the gray band behind commands the user ran
+const SELECTED: Color = Color::Rgb(38, 79, 120); // behind the input after Ctrl+A
+const CODE: Color = Color::Rgb(140, 150, 205); // code blocks in Claude's answers
+// Not shown as is: marks output lines that are Claude's answer (askclaude), which get Claude's look.
+pub const ANSWER: Color = Color::Rgb(221, 221, 221);
+
+/// The themes, as (name, what it looks like). `theme NAME` picks one.
+pub(crate) const THEMES: [(&str, &str); 15] = [
+    ("claude", "Claude Code's colours (the default)"),
+    ("rust", "warm rusty orange"),
+    ("ocean", "cool blues and teal"),
+    ("light", "dark text on a light background"),
+    ("dark", "black and white"),
+    ("forest", "greens on a dark forest floor"),
+    ("grape", "purple and pink"),
+    ("matrix", "green hacker text on black"),
+    ("sunset", "warm orange, gold and plum"),
+    ("midnight", "deep navy blue and silver"),
+    ("coffee", "browns and cream"),
+    ("candy", "pink and mint"),
+    ("neon", "bright cyan and magenta"),
+    ("gold", "amber and gold on black"),
+    ("snow", "soft blue on white"),
+];
+
+/// The newer themes as plain colour lists, in this order:
+/// accent, highlight, shimmer, text, dim, command band, code, background.
+const PALETTES: [(&str, [(u8, u8, u8); 8]); 10] = [
+    ("forest", [(108, 190, 110), (196, 222, 120), (190, 240, 180), (222, 232, 214), (128, 150, 124), (30, 52, 34), (150, 210, 150), (14, 22, 16)]),
+    ("grape", [(186, 130, 240), (240, 150, 210), (228, 204, 255), (232, 224, 242), (146, 132, 166), (52, 36, 72), (200, 170, 250), (20, 14, 28)]),
+    ("matrix", [(0, 255, 102), (140, 255, 170), (210, 255, 220), (0, 222, 92), (0, 130, 55), (0, 48, 20), (90, 255, 140), (0, 0, 0)]),
+    ("sunset", [(255, 140, 90), (255, 205, 110), (255, 218, 175), (245, 228, 220), (170, 135, 140), (72, 36, 54), (255, 172, 140), (30, 18, 28)]),
+    ("midnight", [(120, 150, 255), (190, 200, 230), (200, 215, 255), (220, 226, 240), (120, 130, 160), (26, 34, 64), (160, 180, 255), (10, 14, 30)]),
+    ("coffee", [(214, 160, 100), (240, 210, 160), (250, 225, 190), (238, 226, 210), (150, 125, 105), (62, 44, 32), (226, 180, 130), (28, 20, 15)]),
+    ("candy", [(255, 120, 190), (120, 230, 190), (255, 200, 230), (250, 236, 244), (170, 140, 160), (70, 34, 58), (150, 240, 210), (34, 18, 30)]),
+    ("neon", [(0, 240, 255), (255, 60, 220), (180, 250, 255), (235, 240, 255), (120, 120, 160), (40, 20, 60), (255, 120, 240), (8, 6, 18)]),
+    ("gold", [(255, 190, 40), (255, 225, 130), (255, 235, 170), (240, 226, 190), (150, 130, 90), (50, 40, 12), (255, 205, 90), (0, 0, 0)]),
+    ("snow", [(40, 110, 200), (0, 140, 160), (110, 170, 240), (35, 40, 50), (120, 128, 140), (222, 232, 245), (30, 90, 170), (248, 250, 253)]),
+];
+
+/// A theme recolours the finished screen: each colour above is swapped for the theme's version.
+/// `background` is true for a cell's background colour.
+pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
+    let rgb = |r, g, b| Color::Rgb(r, g, b);
+    if let Some((_, palette)) = PALETTES.iter().find(|(name, _)| *name == theme) {
+        let pick = |i: usize| rgb(palette[i].0, palette[i].1, palette[i].2);
+        return match color {
+            ACCENT => pick(0),
+            BLUE => pick(1),
+            SHIMMER => pick(2),
+            TEXT | ANSWER | Color::White => pick(3),
+            DIM | Color::DarkGray => pick(4),
+            COMMAND_BG => pick(5),
+            CODE => pick(6),
+            Color::Reset if background => pick(7),
+            Color::Reset => pick(3),
+            _ => color, // errors stay red in every theme
+        };
+    }
+    match (theme, color) {
+        ("rust", ACCENT) => rgb(222, 98, 48),
+        ("rust", BLUE) => rgb(247, 167, 97),
+        ("rust", SHIMMER) => rgb(255, 196, 150),
+        ("rust", TEXT) | ("rust", ANSWER) => rgb(236, 226, 214),
+        ("rust", DIM) => rgb(158, 136, 120),
+        ("rust", COMMAND_BG) => rgb(64, 42, 32),
+        ("rust", CODE) => rgb(230, 150, 110),
+        ("ocean", ACCENT) => rgb(80, 180, 230),
+        ("ocean", BLUE) => rgb(110, 220, 200),
+        ("ocean", SHIMMER) => rgb(175, 228, 252),
+        ("ocean", TEXT) | ("ocean", ANSWER) => rgb(214, 230, 240),
+        ("ocean", DIM) => rgb(120, 146, 168),
+        ("ocean", COMMAND_BG) => rgb(24, 46, 66),
+        ("ocean", CODE) => rgb(120, 200, 230),
+        ("dark", Color::Reset) if background => rgb(0, 0, 0),
+        ("dark", Color::Reset) | ("dark", TEXT) | ("dark", ANSWER) | ("dark", Color::White) => rgb(255, 255, 255),
+        ("dark", ACCENT) => rgb(255, 255, 255),
+        ("dark", BLUE) => rgb(200, 200, 200),
+        ("dark", SHIMMER) => rgb(140, 140, 140),
+        ("dark", DIM) | ("dark", Color::DarkGray) => rgb(130, 130, 130),
+        ("dark", COMMAND_BG) => rgb(38, 38, 38),
+        ("dark", CODE) => rgb(210, 210, 210),
+        ("dark", SELECTED) => rgb(90, 90, 90),
+        ("light", Color::Reset) if background => rgb(250, 250, 246),
+        ("light", Color::Reset) | ("light", TEXT) | ("light", ANSWER) | ("light", Color::White) => rgb(30, 30, 30),
+        ("light", ACCENT) => rgb(186, 84, 50),
+        ("light", BLUE) => rgb(60, 72, 200),
+        ("light", SHIMMER) => rgb(235, 140, 105),
+        ("light", DIM) | ("light", Color::DarkGray) => rgb(115, 115, 115),
+        ("light", COMMAND_BG) => rgb(222, 222, 218),
+        ("light", ERROR) | ("light", Color::LightRed) => rgb(196, 40, 40),
+        ("light", CODE) => rgb(50, 90, 170),
+        ("light", Color::Yellow) => rgb(160, 110, 0),
+        _ => color,
+    }
+}
+
+/// Windows Terminal draws a thin border (its padding) outside the app, in its own colour, black by
+/// default. This asks it to use the theme's background there too (OSC 11), or its own again (OSC 111).
+pub(crate) fn window_background(theme: &str) {
+    use std::io::Write;
+    let code = match themed(theme, Color::Reset, true) {
+        Color::Rgb(r, g, b) => format!("\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\"),
+        _ => "\x1b]111\x1b\\".to_string(),
+    };
+    let mut out = std::io::stdout();
+    let _ = out.write_all(code.as_bytes());
+    let _ = out.flush();
+}
+
+// While Claude works: a spinner that grows and shrinks, and a changing verb, like Claude Code.
+// Claude Code's spinner on Windows. The "|" that seemed to come with it was the typing cursor
+// flashing during redraws (fixed in main.rs), not these shapes.
+const SPINNER: [char; 10] = ['·', '✢', '*', '✶', '✻', '✽', '✻', '✶', '*', '✢'];
+const SHIMMER: Color = Color::Rgb(245, 178, 150); // the lighter salmon that sweeps across the verb
+// Shown under the thinking line, one per question.
+const TIPS: [&str; 6] = [
+    "Press Esc to stop Claude",
+    "Type usage to see your 5-hour and weekly limits",
+    "Type effort to make Claude think harder or faster",
+    "Type note (text) to add an idea to your NOTES.md",
+    "Claude can read your project's files, so ask about them",
+    "Type model to pick a different Claude",
+];
+const VERBS: [&str; 12] = [
+    "Thinking", "Pondering", "Crafting", "Brewing", "Musing", "Cooking", "Noodling", "Percolating", "Rusting", "Forging", "Tinkering", "Mulling",
+];
+
+const LIST_ROWS: usize = 7; // most commands the list shows at once
+
+// Cut a line into pieces of at most `width` characters, so we know exactly
+// how many screen rows the output takes and scrolling can land on the newest one.
+// shortcut: counts chars, not display width, so wide emoji may get clipped; use unicode-width if that matters.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() || width == 0 {
+        return vec![String::new()];
+    }
+    chars.chunks(width).map(|piece| piece.iter().collect()).collect()
+}
+
+// A token count the way Claude Code shows it: 340, or 1.2k from a thousand up.
+fn short_number(n: u64) -> String {
+    if n < 1000 { n.to_string() } else { format!("{:.1}k", n as f64 / 1000.0) }
+}
+
+// Add `text` to `rows`, wrapped to `width`. The first row starts with `first`, later rows
+// with `indent`, so wrapped text lines up. The first `head.0` characters get the style `head.1`.
+fn push_wrapped(rows: &mut Vec<Line<'static>>, text: &str, width: usize, first: Span<'static>, indent: &'static str, style: Style, head: (usize, Style)) {
+    let room = width.saturating_sub(indent.chars().count());
+    for (i, piece) in wrap(text, room).into_iter().enumerate() {
+        let lead = if i == 0 { first.clone() } else { Span::styled(indent, style) };
+        // Pad with spaces so a background colour fills the whole row.
+        let piece = if style.bg.is_some() { format!("{piece:<room$}") } else { piece };
+        let split = if i == 0 { head.0.min(piece.chars().count()) } else { 0 };
+        let (start, rest): (String, String) = (piece.chars().take(split).collect(), piece.chars().skip(split).collect());
+        rows.push(Line::from(vec![lead, Span::styled(start, style.patch(head.1)), Span::styled(rest, style)]));
+    }
+}
+
+// Like push_wrapped, for a line made of pieces with different styles (Claude's answer).
+fn push_spans(rows: &mut Vec<Line<'static>>, spans: Vec<Span<'static>>, width: usize, first: Span<'static>, indent: &'static str) {
+    let room = width.saturating_sub(indent.chars().count()).max(1);
+    // One (letter, style) pair per letter, so the line can be cut anywhere.
+    let letters: Vec<(char, Style)> = spans.iter().flat_map(|span| span.content.chars().map(move |c| (c, span.style))).collect();
+    if letters.is_empty() {
+        rows.push(Line::from(first)); // an empty line in the answer
+        return;
+    }
+    for (i, piece) in letters.chunks(room).enumerate() {
+        let mut line = vec![if i == 0 { first.clone() } else { Span::from(indent) }];
+        line.extend(piece.iter().map(|&(c, style)| Span::styled(c.to_string(), style)));
+        rows.push(Line::from(line));
+    }
+}
+
+// Claude answers in markdown. This styles one line of it like Claude Code does:
+// **bold** turns bold, `code` turns blue, and "# Title" is a bold line. The ** and ` marks are dropped.
+fn markdown(line: &str) -> Vec<Span<'static>> {
+    let heading = line.starts_with('#') && line.trim_start_matches('#').starts_with(' ');
+    let line = if heading { line.trim_start_matches('#').trim_start() } else { line };
+    let style = |bold: bool, code: bool| match (bold, code) {
+        (_, true) => Style::new().fg(BLUE),
+        (true, false) => Style::new().fg(TEXT).bold(),
+        (false, false) => Style::new().fg(TEXT),
+    };
+    let mut spans = Vec::new();
+    let mut piece = String::new(); // the text since the style last changed
+    let (mut bold, mut code) = (heading, false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let bold_mark = c == '*' && !code && chars.peek() == Some(&'*');
+        if c == '`' || bold_mark {
+            spans.push(Span::styled(std::mem::take(&mut piece), style(bold, code)));
+            if bold_mark {
+                chars.next(); // skip the second *
+                bold = !bold;
+            } else {
+                code = !code;
+            }
+        } else {
+            piece.push(c);
+        }
+    }
+    spans.push(Span::styled(piece, style(bold, code)));
+    spans.retain(|span| !span.content.is_empty());
+    spans
+}
+
+// For help lines like "  new <name>   make a new project": how many characters the
+// command part takes (up to the first double space), so it can be shown in blue.
+fn name_length(text: &str) -> usize {
+    let body = text.trim_start();
+    let indent = text.len() - body.len();
+    body.find("  ").map_or(0, |end| body[..end].chars().count() + indent)
+}
+
+// How one output line should look, coloured like rustc colours its messages, judged by
+// how the line starts. Returns the text style and a "head" (length and style) for the
+// start of the line: a "4 |" gutter, or a command name in help.
+// `in_warning` says the last problem was a warning, so its "^^^" markers turn yellow, not red.
+fn output_style(text: &str, color: Color, in_warning: bool) -> (Style, (usize, Style)) {
+    let plain = |c: Color| (Style::new().fg(c), (0, Style::new()));
+    let line = text.trim_start();
+    if color == BLUE {
+        return (Style::new().fg(TEXT), (name_length(text), Style::new().fg(BLUE)));
+    }
+    if line.starts_with("error") {
+        return (Style::new().fg(Color::LightRed).bold(), (0, Style::new()));
+    }
+    if line.starts_with("warning") {
+        return (Style::new().fg(Color::Yellow).bold(), (0, Style::new()));
+    }
+    if line.starts_with("-->") || line.starts_with("help:") || line.starts_with("= help") {
+        return plain(BLUE);
+    }
+    if line.starts_with("note:") || line.starts_with("= note") {
+        return plain(DIM);
+    }
+    // A code line: a line number (or nothing) and "|", then code or a "^^^" marker.
+    match text.split_once('|') {
+        Some((gutter, rest)) if gutter.chars().all(|c| c.is_ascii_digit() || c == ' ') => {
+            let gutter = (gutter.chars().count() + 1, Style::new().fg(DIM));
+            let rest = rest.trim_start();
+            let marker = if in_warning { Color::Yellow } else { Color::LightRed };
+            let fg = if rest.starts_with('^') { marker } else if rest.starts_with('-') { BLUE } else { TEXT };
+            (Style::new().fg(fg), gutter)
+        }
+        _ => plain(match color {
+            Color::DarkGray => DIM,
+            Color::Reset | Color::Gray | Color::White => TEXT,
+            other => other, // errors stay red, warnings yellow
+        }),
+    }
+}
+
+/// Something on screen that does something when clicked (see App::mouse in main.rs).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Click {
+    ListRow(usize),   // a command in the suggestion list: fill it in
+    PickerRow(usize), // a choice in the model/effort list: pick it
+    Input,            // the input line: move the cursor there
+    Command(String),  // a command you ran earlier: type it again
+    File(String),     // a place in an error, like "src/main.rs:4:20": open it in VS Code
+    AskAbout(String), // the "ask Claude" line under an error: Claude explains that error
+    Update,           // the "new version is out" notice: opens the update page
+}
+
+/// Is this output line an error or a "needs more" usage message? Those get an "ask Claude" line.
+fn is_problem(text: &str, color: Color) -> bool {
+    // Not the compiler's own red lines: a failed build ends with Rusty's summary, which gets the one line.
+    color == ERROR || text.starts_with("This command needs more")
+}
+
+/// Under a finished block of error lines: a clickable "? Ask Claude about this" row.
+fn end_problem(rows: &mut Vec<Line<'static>>, click_rows: &mut Vec<(usize, Click)>, problem: &mut Vec<String>) {
+    if problem.is_empty() {
+        return;
+    }
+    click_rows.push((rows.len(), Click::AskAbout(problem.join("\n"))));
+    // A blue link-like line right under the red ones.
+    rows.push(Line::from(vec![
+        Span::from("  ? ").fg(BLUE).bold(),
+        Span::from("Ask Claude about this").fg(BLUE).underlined(),
+        Span::from(" ›").fg(BLUE),
+    ]));
+    problem.clear();
+}
+
+/// The file place in a compiler line like "  --> src/main.rs:4:20", if there is one.
+pub(crate) fn error_place(text: &str) -> Option<String> {
+    let place = text.trim_start().strip_prefix("--> ")?.trim();
+    place.contains(".rs:").then(|| place.to_string())
+}
+
+impl App {
+    pub(crate) fn draw(&mut self, frame: &mut Frame) {
+        self.clickable.clear(); // filled again below, as each clickable thing is drawn
+        let list = self.suggestions();
+        let list_height = list.len().min(LIST_ROWS);
+        // The model/effort picker: a title row and one row per choice.
+        let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows().len() + 1);
+        // Hide the header on short windows so the output still has room.
+        let header_height = if frame.area().height >= 16 { 4 } else { 0 };
+        let [header, output, popup, rule_top, input, rule_bottom, mode] = Layout::vertical([
+            Length(header_height),
+            Min(1),
+            Length((list_height + picker_height) as u16),
+            Length(1),
+            Length(1),
+            Length(1),
+            Length(1),
+        ])
+        .areas(frame.area());
+
+        // Header: three short info lines.
+        let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+        let head = vec![
+            Line::from(vec![
+                Span::from("Rusty Terminal").fg(TEXT).bold(),
+                Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM),
+            ]),
+            Line::from(format!("{} · rust mode", self.rust_version)).fg(DIM),
+            Line::from(cwd).fg(DIM),
+        ];
+        // The logo picture goes in the empty corner on the left (main.rs draws it after the frame).
+        self.logo_at = (header_height > 0).then_some((header.x, header.y));
+        let text = Rect { x: header.x + self.logo_columns, width: header.width.saturating_sub(self.logo_columns), ..header };
+        frame.render_widget(Paragraph::new(head), text);
+
+        // Output, styled like Claude Code: commands on a gray band, their output under a "└".
+        let width = output.width as usize;
+        let mut rows: Vec<Line<'static>> = Vec::new();
+        let mut first_output = false; // the next output line is the first one after a command
+        let mut in_warning = false; // the last compiler problem was a warning
+        let mut in_code = false; // inside a ``` code block of Claude's answer
+        let mut click_rows = Vec::new(); // (row, what a click does): commands you ran, places in errors
+        let mut problem = Vec::new(); // the error lines of the block being drawn
+        for (text, color) in &self.lines {
+            if is_problem(text, *color) {
+                problem.push(text.clone());
+            } else {
+                end_problem(&mut rows, &mut click_rows, &mut problem);
+            }
+            if text.starts_with("  ↑ Rusty v") {
+                click_rows.push((rows.len(), Click::Update));
+            }
+            if let Some(command) = text.strip_prefix("> ") {
+                if !rows.is_empty() {
+                    rows.push(Line::from("")); // a gap between one command and the next
+                }
+                click_rows.push((rows.len(), Click::Command(command.to_string())));
+                let style = Style::new().fg(Color::White).bg(COMMAND_BG).bold();
+                push_wrapped(&mut rows, command, width, Span::styled("› ", style), "  ", style, (0, style));
+                first_output = true;
+                in_code = false;
+            } else if *color == ANSWER {
+                // Claude's answer, like Claude Code: "● " before the first line, the rest indented.
+                if text.trim_start().starts_with("```") {
+                    in_code = !in_code; // a fence starts or ends a code block; the fence itself isn't shown
+                    continue;
+                }
+                let spans = if in_code { vec![Span::styled(format!("  {text}"), Style::new().fg(CODE))] } else { markdown(text) };
+                let lead = if first_output { Span::from("● ").fg(TEXT) } else { Span::from("  ") };
+                push_spans(&mut rows, spans, width, lead, "  ");
+                first_output = false;
+            } else if text.starts_with("* ") {
+                push_wrapped(&mut rows, text, width, Span::from(""), "", Style::new().fg(DIM), (0, Style::new()));
+            } else if *color == ERROR {
+                // Errors (unknown command, failed build): a red bar and red text.
+                push_wrapped(&mut rows, text, width, Span::from("▎ ").fg(ERROR), "  ", Style::new().fg(ERROR), (0, Style::new()));
+            } else if *color == ACCENT {
+                // Notices from Rusty itself (welcome, mode changes) get Claude's salmon bar.
+                push_wrapped(&mut rows, text, width, Span::from("▎ ").fg(ACCENT), "  ", Style::new().fg(TEXT), (0, Style::new()));
+            } else {
+                let lead = if first_output { "  └ " } else { "    " };
+                let start = text.trim_start();
+                if start.starts_with("warning") || start.starts_with("error") {
+                    in_warning = start.starts_with("warning");
+                }
+                if let Some(place) = error_place(text) {
+                    click_rows.push((rows.len(), Click::File(place)));
+                }
+                let (style, head) = output_style(text, *color, in_warning);
+                push_wrapped(&mut rows, text, width, Span::from(lead).fg(DIM), "    ", style, head);
+                first_output = false;
+            }
+        }
+
+        end_problem(&mut rows, &mut click_rows, &mut problem);
+
+        // While Claude works: "✻ Pondering… (12s · ↓ 340 tokens)" and a tip under it, like Claude Code.
+        if self.asking {
+            let elapsed = self.started.elapsed();
+            let frame_number = (elapsed.as_millis() / 180) as usize; // a new frame every 0.18 s
+            let spin = SPINNER[frame_number % SPINNER.len()];
+            // A new verb every 4 seconds; the number of past commands makes each question start differently.
+            let verb = VERBS[((elapsed.as_secs() / 4) as usize + self.history.len()) % VERBS.len()];
+            rows.push(Line::from(""));
+            // A light patch moves along the verb's letters, then waits a moment before the next sweep.
+            let word = format!("{verb}…");
+            let light = frame_number % (word.chars().count() + 8);
+            // The space after the spinner changes colour each frame so it is always redrawn: some
+            // spinner shapes come from a wider fallback font and would leave a sliver in that cell.
+            let mut spans = vec![
+                Span::from(spin.to_string()).fg(ACCENT),
+                Span::from(" ").fg(if frame_number % 2 == 0 { ACCENT } else { DIM }),
+            ];
+            spans.extend(word.chars().enumerate().map(|(i, letter)| {
+                Span::from(letter.to_string()).fg(if i.abs_diff(light) <= 1 { SHIMMER } else { ACCENT })
+            }));
+            spans.push(Span::from(format!(" ({}s · ↓ {} tokens)", elapsed.as_secs(), short_number(self.tokens.total()))).fg(DIM));
+            rows.push(Line::from(spans));
+            rows.push(Line::from(format!("  └  Tip: {}", TIPS[self.history.len() % TIPS.len()])).fg(DIM));
+        }
+
+        // Show the newest rows, or older ones when scrolled up. `scroll` counts rows from the bottom.
+        let visible = output.height as usize;
+        let max_top = rows.len().saturating_sub(visible);
+        self.scroll = self.scroll.min(max_top);
+        let top = max_top - self.scroll; // safe: scroll <= max_top
+        let body = if rows.is_empty() {
+            Paragraph::new(Line::from("Nothing here yet. Try help or run").fg(DIM).italic())
+        } else {
+            Paragraph::new(rows).scroll((top.min(u16::MAX as usize) as u16, 0))
+        };
+        frame.render_widget(body, output);
+        // Commands you ran (click: type it again) and error places (click: open the file) on screen.
+        for (row, click) in click_rows {
+            if (top..top + visible).contains(&row) {
+                let y = output.y + (row - top) as u16;
+                self.clickable.push((Rect { y, height: 1, ..output }, click));
+            }
+        }
+        // For 3 seconds after Ctrl+C copies the input: "copied 3 chars to clipboard", like Claude Code.
+        if let Some((count, _)) = self.copied.filter(|(_, when)| when.elapsed().as_secs() < 3) {
+            let last_row = Rect { y: output.bottom().saturating_sub(1), height: 1.min(output.height), ..output };
+            let note = format!("copied {count} char{} to clipboard  ", if count == 1 { "" } else { "s" });
+            frame.render_widget(Line::from(note).fg(BLUE).right_aligned(), last_row);
+        }
+
+        // Command list: a window of rows that follows the selection.
+        let selected = self.selected.min(list.len().saturating_sub(1));
+        let first = selected.saturating_sub(list_height.saturating_sub(1));
+        let typed = self.input.trim().trim_start_matches('/');
+        let mut list_lines = Vec::new();
+        for (k, (i, (name, args, _))) in list.iter().enumerate().skip(first).take(list_height).enumerate() {
+            self.clickable.push((Rect { y: popup.y + k as u16, height: 1, ..popup }, Click::ListRow(i)));
+            let picked = i == selected;
+            // A close spelling, not a real match: say so (Tab picks it).
+            let label = if name.starts_with(typed) { "" } else { "   did you mean?" };
+            list_lines.push(Line::from(vec![
+                Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
+                Span::from(*name).fg(if picked { BLUE } else { TEXT }),
+                Span::from(format!(" {}", crate::commands::fill_in(args))).fg(DIM),
+                Span::from(label).fg(DIM).italic(),
+            ]));
+        }
+        frame.render_widget(Paragraph::new(list_lines), popup);
+        // The list's own scrollbar on the right when it has more rows than fit; the wheel moves it.
+        let list_rect = Rect { height: list_height as u16, ..popup };
+        self.list_area = (!list.is_empty() && self.picker.is_none()).then_some(list_rect);
+        if list.len() > list_height {
+            use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
+            let mut state = ScrollbarState::new(list.len() - list_height + 1).position(first);
+            let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some("│"))
+                .track_style(Style::new().fg(DIM))
+                .thumb_symbol("┃")
+                .thumb_style(Style::new().fg(BLUE));
+            frame.render_stateful_widget(bar, list_rect, &mut state);
+        }
+
+        // The picker, in the same colours as the command list (and Claude Code's /model list).
+        if let Some(picker) = &self.picker {
+            let step = if picker.question.is_some() { if picker.pick == Pick::Model { " (1 of 2)" } else { " (2 of 2)" } } else { "" };
+            let title = if picker.pick == Pick::Model { "Pick a Claude model" } else { "Pick how hard Claude thinks" };
+            let mut lines = vec![Line::from(vec![Span::from(format!("  {title}")).fg(TEXT).bold(), Span::from(step).fg(DIM)])];
+            for (i, (name, about)) in picker.pick.rows().iter().enumerate() {
+                let row = Rect { y: popup.y + 1 + i as u16, height: 1, ..popup };
+                self.clickable.retain(|(_, click)| !matches!(click, Click::ListRow(_))); // the picker covers the list
+                self.clickable.push((row, Click::PickerRow(i)));
+                let picked = i == picker.selected;
+                lines.push(Line::from(vec![
+                    Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
+                    Span::from(format!("{}. {name:<12}", i + 1)).fg(if picked { BLUE } else { TEXT }),
+                    Span::from(*about).fg(if picked { BLUE } else { DIM }),
+                ]));
+            }
+            frame.render_widget(Paragraph::new(lines), popup);
+        }
+
+        // Thin lines above and below the input row, like Claude Code. The top one
+        // also says when list rows or output rows are hidden.
+        let rule = Line::from("─".repeat(frame.area().width as usize)).fg(Color::DarkGray);
+        frame.render_widget(rule.clone(), rule_top);
+        frame.render_widget(rule, rule_bottom);
+        let hidden_below = list.len() - first - list_height; // safe: first + list_height <= list.len()
+        let note = if first > 0 || hidden_below > 0 {
+            format!(" ↑ {first} more · ↓ {hidden_below} more ")
+        } else if self.scroll > 0 {
+            format!(" ↑ {top} more · ↓ {} newer (PgDn) ", self.scroll)
+        } else {
+            String::new()
+        };
+        frame.render_widget(Line::from(note).fg(DIM).right_aligned(), rule_top);
+
+        // Input row, with the cursor where the user is editing.
+        // shortcut: very long input runs off the right edge; add horizontal scrolling if it bothers anyone.
+        // After Ctrl+A the whole input is selected: white text on a selection blue.
+        let input_style = if self.input_selected { Style::new().fg(Color::White).bg(SELECTED) } else { Style::new().fg(TEXT) };
+        let prompt = match &self.search {
+            // Ctrl+R: "search: car → cargo run"
+            Some((query, skip)) => {
+                let found = crate::find_in_history(&self.history, query, *skip).map_or("(no match)", |line| line.as_str());
+                Line::from(vec![
+                    Span::from("search: ").fg(ACCENT),
+                    Span::from(query.as_str()).fg(TEXT),
+                    Span::from(" → ").fg(DIM),
+                    Span::from(found).fg(BLUE),
+                    Span::from("   Enter take it · Ctrl+R older · Esc cancel").fg(DIM),
+                ])
+            }
+            None => Line::from(vec![Span::from("› ").fg(TEXT), Span::styled(self.input.as_str(), input_style)]),
+        };
+        frame.render_widget(prompt, input);
+        self.clickable.push((input, Click::Input));
+        let cursor_x = input.x + 2 + self.cursor as u16;
+        // Keep the cursor on screen, even on a very narrow window.
+        self.cursor_spot = (cursor_x.min(input.right().saturating_sub(1)), input.y);
+        frame.set_cursor_position(self.cursor_spot);
+
+        // Mode line. Ctrl+C stops a running program, otherwise it quits the app.
+        let mut spans = vec![
+            Span::from("  ▸▸ rust mode on").fg(ACCENT),
+            // The model and effort ask uses.
+            Span::from(format!(
+                "{}{}",
+                if crate::ask::is_on("fast") { " · fast" } else { "" },
+                if crate::ask::is_on("ultracode") { " · ultracode" } else { "" },
+            ))
+            .fg(DIM),
+        ];
+        if self.picker.is_some() {
+            spans.push(Span::from("  · ↑/↓ choose · Enter confirm · Esc cancel").fg(DIM));
+        } else if self.asking {
+            spans.push(Span::from("  ● asking Claude…").fg(Color::Yellow).bold());
+            spans.push(Span::from(" (Esc to stop)").fg(DIM));
+        } else if self.running.is_some() {
+            spans.push(Span::from("  ● running…").fg(Color::Yellow).bold());
+            spans.push(Span::from(" (type to send input · Ctrl+C to stop)").fg(DIM));
+        } else if !list.is_empty() {
+            spans.push(Span::from("  · ↑/↓ pick · Tab/Enter fill in · Esc close").fg(DIM));
+        } else {
+            spans.push(Span::from("  · Tab commands · PgUp/PgDn scroll · ↑/↓ history").fg(DIM));
+        }
+        frame.render_widget(Line::from(spans), mode);
+        // On the right, like Claude Code: "● high · Haiku 5.5" (○ low, ◐ medium, ● higher).
+        let (effort, model) = self.effort_and_model();
+        frame.render_widget(Line::from(vec![Span::from(effort).fg(TEXT), Span::from(model).fg(DIM)]).right_aligned(), mode);
+
+        // Last, the theme recolours every cell of the finished screen.
+        if self.theme != "claude" {
+            for cell in frame.buffer_mut().content.iter_mut() {
+                cell.fg = themed(&self.theme, cell.fg, false);
+                cell.bg = themed(&self.theme, cell.bg, true);
+            }
+        }
+    }
+
+    /// The two clickable parts at the bottom right: ("○ low", " · Haiku 5.5  ").
+    pub(crate) fn effort_and_model(&self) -> (String, String) {
+        let level = EFFORTS[self.effort].0;
+        let dot = match level {
+            "low" => "○",
+            "medium" => "◐",
+            _ => "●",
+        };
+        (format!("{dot} {level}"), format!(" · {}  ", MODELS[self.model].0))
+    }
+
+    /// What a click at (column, row) on a screen this big lands on, at the bottom right.
+    pub(crate) fn clicked(&self, column: u16, row: u16, width: u16, height: u16) -> Option<crate::ask::Pick> {
+        if row + 1 != height || self.picker.is_some() {
+            return None;
+        }
+        let (effort, model) = self.effort_and_model();
+        let (effort, model) = (effort.chars().count() as u16, model.chars().count() as u16);
+        let start = width.saturating_sub(effort + model); // the text is right-aligned
+        let column = column.checked_sub(start)?;
+        if column < effort {
+            Some(crate::ask::Pick::Effort)
+        } else if column < effort + model - 2 {
+            Some(crate::ask::Pick::Model)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_cuts_long_lines_and_keeps_empty_ones() {
+        assert_eq!(wrap("abcdef", 4), vec!["abcd", "ef"]);
+        assert_eq!(wrap("", 4), vec![""]);
+        assert_eq!(wrap("abc", 0), vec![""]);
+    }
+
+    #[test]
+    fn finds_command_names_in_help_lines() {
+        assert_eq!(name_length("  new <name>        make a new project"), 12);
+        assert_eq!(name_length("Projects:"), 0);
+    }
+
+    #[test]
+    fn colours_compiler_output_like_rustc() {
+        let fg = |text, warning| output_style(text, Color::DarkGray, warning).0.fg;
+        assert_eq!(fg("error[E0382]: borrow of moved value: `a`", false), Some(Color::LightRed));
+        assert_eq!(fg("warning: unused variable", false), Some(Color::Yellow));
+        assert_eq!(fg(" --> src/main.rs:4:20", false), Some(BLUE));
+        assert_eq!(fg("  |     ^ value used here after move", false), Some(Color::LightRed));
+        assert_eq!(fg("  |     ^ unused", true), Some(Color::Yellow));
+        assert_eq!(fg("  |         - value moved here", false), Some(BLUE));
+        assert_eq!(fg("  = note: move occurs because `a` has type `String`", false), Some(DIM));
+        assert_eq!(output_style("4 |     let b = a;", Color::DarkGray, false).1.0, 3); // the "4 |" gutter
+        assert_eq!(fg("   Compiling hello v0.1.0", false), Some(DIM));
+        assert_eq!(fg("a | b", false), Some(DIM)); // a "|" in normal text is no gutter
+    }
+
+    #[test]
+    fn styles_claude_markdown() {
+        let pieces = |line| markdown(line).iter().map(|span| (span.content.to_string(), span.style)).collect::<Vec<_>>();
+        let text = Style::new().fg(TEXT);
+        assert_eq!(
+            pieces("Run **cargo** with `run`."),
+            [
+                ("Run ".into(), text),
+                ("cargo".into(), text.bold()),
+                (" with ".into(), text),
+                ("run".into(), Style::new().fg(BLUE)),
+                (".".into(), text)
+            ]
+        );
+        assert_eq!(pieces("## Ownership"), [("Ownership".into(), text.bold())]);
+        assert_eq!(pieces("- a `**` b"), [("- a ".into(), text), ("**".into(), Style::new().fg(BLUE)), (" b".into(), text)]);
+        assert_eq!(pieces("#[derive]"), [("#[derive]".into(), text)]); // not a heading
+        assert!(pieces("").is_empty());
+    }
+
+    #[test]
+    fn finds_places_in_errors() {
+        assert_eq!(error_place("  --> src/main.rs:4:20"), Some("src/main.rs:4:20".into()));
+        assert_eq!(error_place("error[E0382]: borrow of moved value"), None);
+    }
+
+    #[test]
+    fn errors_get_an_ask_claude_line() {
+        let mut app = App::new();
+        app.lines.clear();
+        app.lines.push(("> cargos".to_string(), Color::White));
+        app.lines.push(("x 'cargos' isn't a command.".to_string(), ERROR));
+        app.lines.push(("Did you mean cargo?".to_string(), ERROR));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let asks: Vec<_> = app.clickable.iter().filter(|(_, c)| matches!(c, Click::AskAbout(_))).collect();
+        assert_eq!(asks.len(), 1); // one line for the whole block, not one per error line
+        assert_eq!(asks[0].1, Click::AskAbout("x 'cargos' isn't a command.\nDid you mean cargo?".into()));
+    }
+
+    #[test]
+    fn remembers_what_can_be_clicked() {
+        let mut app = App::new();
+        app.lines.clear();
+        app.lines.push(("> run".to_string(), Color::White));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        assert!(app.clickable.iter().any(|(_, click)| *click == Click::Command("run".into())));
+        assert!(app.clickable.iter().any(|(area, click)| *click == Click::Input && area.y == 17));
+    }
+
+    #[test]
+    fn clicks_on_effort_and_model() {
+        use crate::ask::Pick;
+        let app = App::new();
+        let (effort, model) = app.effort_and_model();
+        let (e, m) = (effort.chars().count() as u16, model.chars().count() as u16);
+        let start = 100 - e - m;
+        assert_eq!(app.clicked(start, 29, 100, 30), Some(Pick::Effort));
+        assert_eq!(app.clicked(start + e + 3, 29, 100, 30), Some(Pick::Model));
+        assert_eq!(app.clicked(99, 29, 100, 30), None); // the empty space at the very end
+        assert_eq!(app.clicked(start, 10, 100, 30), None); // not on the bottom line
+    }
+
+    // The colour of a cell as SVG wants it ("#rrggbb"), with `default` for the terminal's own colour.
+    fn hex(color: Color, default: &str) -> String {
+        match color {
+            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+            Color::LightRed => "#f14c4c".into(),
+            Color::Yellow => "#e5c07b".into(),
+            Color::White => "#ffffff".into(),
+            Color::Gray => "#cccccc".into(),
+            Color::DarkGray => "#666666".into(),
+            Color::Black => "#000000".into(),
+            _ => default.into(),
+        }
+    }
+
+    // Draws the app on a 120x34 test screen and saves it as an SVG picture.
+    fn save_preview(app: &mut crate::App, name: &str) {
+        use ratatui::style::Modifier;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 34)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let (w, h) = (9, 18); // pixels per cell
+        let mut svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{}' font-family='Consolas, monospace' font-size='15'>\n<rect width='100%' height='100%' fill='#0c0c0c'/>\n",
+            120 * w,
+            34 * h
+        );
+        for y in 0..34u16 {
+            for x in 0..120u16 {
+                let cell = &buffer[(x, y)];
+                let (px, py) = (x as usize * w, y as usize * h);
+                if cell.bg != Color::Reset {
+                    svg += &format!("<rect x='{px}' y='{py}' width='{w}' height='{h}' fill='{}'/>\n", hex(cell.bg, "#0c0c0c"));
+                }
+                let symbol = cell.symbol().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                // Half blocks (the logo) as exact rectangles, since fonts draw them a little off.
+                let half = match symbol.as_str() {
+                    "▀" => Some(0),
+                    "▄" => Some(h / 2),
+                    _ => None,
+                };
+                if let Some(top) = half {
+                    svg += &format!("<rect x='{px}' y='{}' width='{w}' height='{}' fill='{}'/>\n", py + top, h / 2, hex(cell.fg, "#cccccc"));
+                } else if !symbol.trim().is_empty() {
+                    let bold = if cell.modifier.contains(Modifier::BOLD) { " font-weight='bold'" } else { "" };
+                    svg += &format!("<text x='{px}' y='{}' fill='{}'{bold}>{symbol}</text>\n", py + 14, hex(cell.fg, "#cccccc"));
+                }
+            }
+        }
+        svg += "</svg>\n";
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("previews");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{name}.svg")), svg).unwrap();
+    }
+
+    #[test]
+    #[ignore] // makes pictures, run with: cargo test -- --ignored previews
+    fn previews() {
+        let mut app = crate::App::new();
+        save_preview(&mut app, "1-start");
+
+        app.input = "ne".into();
+        app.cursor = 2;
+        save_preview(&mut app, "2-command-list");
+
+        app.input.clear();
+        app.cursor = 0;
+        app.say("> run", Color::White);
+        let mut problems = crate::runner::Problems::default();
+        for (line, color) in [
+            ("   Compiling hello v0.1.0 (C:\\Users\\you\\hello)", Color::DarkGray),
+            ("warning: unused variable: `x`", Color::Yellow),
+            (" --> src/main.rs:2:9", Color::DarkGray),
+            ("  |", Color::DarkGray),
+            ("2 |     let x = 5;", Color::DarkGray),
+            ("  |         ^ help: if this is intentional, prefix it with an underscore: `_x`", Color::DarkGray),
+            ("", Color::DarkGray),
+            ("error[E0382]: borrow of moved value: `a`", Color::LightRed),
+            (" --> src/main.rs:4:20", Color::DarkGray),
+            ("  |", Color::DarkGray),
+            ("3 |     let b = a;", Color::DarkGray),
+            ("  |             - value moved here", Color::DarkGray),
+            ("4 |     println!(\"{a}\");", Color::DarkGray),
+            ("  |               ^^^ value borrowed here after move", Color::DarkGray),
+            ("  = note: move occurs because `a` has type `String`, which does not implement the `Copy` trait", Color::DarkGray),
+            ("error: could not compile `hello` (bin \"hello\") due to 1 previous error; 1 warning emitted", Color::LightRed),
+        ] {
+            problems.add(line);
+            app.say(line, color);
+        }
+        app.say("* Ran for 0.8s", Color::DarkGray);
+        problems.summary(101).iter().for_each(|line| app.say(line, ERROR));
+        save_preview(&mut app, "3-failed-run");
+
+        app.lines.clear();
+        app.say("> help", Color::White);
+        for line in crate::commands::HELP {
+            app.say(line, if line.starts_with("  ") { BLUE } else { TEXT });
+        }
+        save_preview(&mut app, "4-help");
+
+        // A misspelled command: PowerShell's long error is hidden, one friendly hint is shown.
+        app.lines.clear();
+        app.say("> cargos", Color::White);
+        let mut problems = crate::runner::Problems::default();
+        for line in [
+            "cargos : The term 'cargos' is not recognized as the name of a cmdlet, function, script file, or operable program. Check",
+            "the spelling of the name, or if a path was included, verify that the path is correct and try again.",
+            "At line:1 char:1",
+            "+ cargos",
+            "+ ~~~~~~",
+            "    + CategoryInfo          : ObjectNotFound: (cargos:String) [], CommandNotFoundException",
+            "    + FullyQualifiedErrorId : CommandNotFoundException",
+        ] {
+            assert!(!problems.add(line)); // all hidden
+        }
+        app.say("* Ran for 0.3s", Color::DarkGray);
+        app.say("x 'cargos' isn't a command.", ERROR);
+        app.say("Did you mean cargo?", ERROR);
+        save_preview(&mut app, "6-error");
+
+        // ask: first the model picker.
+        app.say("> ask why did cargos fail?", Color::White);
+        app.open_picker(crate::ask::Pick::Model, Some("why did cargos fail?".into()));
+        save_preview(&mut app, "7-picker");
+
+        // Then Claude works, with its answer streaming in.
+        app.picker = None;
+        app.asking = true;
+        app.started = std::time::Instant::now() - std::time::Duration::from_secs(12);
+        for json in [
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"You typed `cargos`, with an extra **s**.\n\nThe tool is called "}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"`cargo`. Try:\n\n```\ncargo run\n```\n"}}}"#,
+        ] {
+            app.stream(json);
+        }
+        app.tokens.reported(340);
+        save_preview(&mut app, "5-ask-thinking");
+
+        app.asking = false;
+        app.say("* Worked for 14.5s · 42768 tokens · $0.0033 · 5h 4% · week 60%", Color::DarkGray);
+        save_preview(&mut app, "5-ask");
+    }
+}

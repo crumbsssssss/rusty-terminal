@@ -1,0 +1,424 @@
+// askclaude: asks Claude a question from inside Rusty Terminal.
+// First a small picker chooses the model and effort, then `claude -p` runs in the background
+// and its answer streams in, word by word, like in Claude Code.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use ratatui::crossterm::event::KeyCode;
+use ratatui::style::Color;
+
+use crate::App;
+use crate::commands::{NOTES, claude_dir, data_dir, home};
+use crate::ui::{ACCENT, ANSWER};
+
+/// The Claude models ask can use: (name shown, id for --model).
+pub(crate) const MODELS: [(&str, &str); 4] = [
+    ("Opus 5.5", "claude-opus-5-5"),
+    ("Sonnet 5.5", "claude-sonnet-5-5"),
+    ("Haiku 5.5", "claude-haiku-5-5"),
+    ("Fable 5.2", "claude-fable-5-2"),
+];
+
+/// How hard Claude thinks: (level for --effort, what it means).
+pub(crate) const EFFORTS: [(&str, &str); 5] = [
+    ("low", "quick answers, fewest tokens"),
+    ("medium", "thinks a bit more"),
+    ("high", "thinks hard"),
+    ("xhigh", "thinks very hard, slow"),
+    ("max", "thinks hardest, slowest, most tokens"),
+];
+
+/// The first words Claude gets with every question.
+const INSTRUCTION: &str = "You help a Rust beginner inside their Rust terminal. Look at the screen and their files, \
+     point out the issues simply, and help them fix them step by step without writing whole programs for them unless asked.";
+
+/// Where the chosen model and effort are saved, e.g. C:\Users\you\.rusty-terminal\settings.txt.
+pub(crate) fn settings_path() -> PathBuf {
+    data_dir().join("settings.txt")
+}
+
+/// A switch (ultracode or fast) is on when its file is in the settings folder.
+pub(crate) fn is_on(name: &str) -> bool {
+    data_dir().join(name).exists()
+}
+
+/// Turns a switch on or off (None flips it) and returns whether it is now on.
+pub(crate) fn switch(name: &str, on: Option<bool>) -> io::Result<bool> {
+    let file = data_dir().join(name);
+    let on = on.unwrap_or(!file.exists());
+    if on {
+        std::fs::create_dir_all(data_dir())?;
+        std::fs::write(&file, "on")?;
+    } else if file.exists() {
+        std::fs::remove_file(&file)?;
+    }
+    Ok(on)
+}
+
+/// The id of the chat ask carries on, so Claude remembers your earlier questions (newchat forgets it).
+pub(crate) fn chat_path() -> PathBuf {
+    data_dir().join("chat.txt")
+}
+
+/// Where the last known 5-hour and weekly usage is kept, for the `usage` command and Claude mode.
+pub(crate) fn usage_path() -> PathBuf {
+    data_dir().join("usage.txt")
+}
+
+fn save_usage(five: f64, week: f64) -> io::Result<()> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    std::fs::write(usage_path(), format!("{five} {week} {now}"))
+}
+
+/// The saved usage as one line, e.g. "5-hour limit 86% · weekly 58% (12 min ago)".
+pub(crate) fn usage_line() -> Option<String> {
+    let text = std::fs::read_to_string(usage_path()).ok()?;
+    let mut numbers = text.split_whitespace().map(|n| n.parse::<f64>().ok());
+    let (five, week, when) = (numbers.next()??, numbers.next()??, numbers.next()??);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let minutes = now.saturating_sub(when as u64) / 60;
+    Some(format!("5-hour limit {:.0}% · weekly {:.0}% ({minutes} min ago)", five * 100.0, week * 100.0))
+}
+
+/// Reads the saved model and effort, as positions in MODELS and EFFORTS.
+/// No file yet (or an unknown value): Haiku 5.5 and low, the cheapest.
+pub(crate) fn load_settings(path: &Path) -> (usize, usize) {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    // The value of a "key=value" line, e.g. value("effort") gives "low".
+    let value = |key: &str| text.lines().find_map(|line| line.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim()));
+    let model = MODELS.iter().position(|(_, id)| value("model") == Some(*id)).unwrap_or(2);
+    let effort = EFFORTS.iter().position(|(level, _)| value("effort") == Some(*level)).unwrap_or(0);
+    (model, effort)
+}
+
+/// Saves the model and effort as two "key=value" lines.
+pub(crate) fn save_settings(path: &Path, model: usize, effort: usize) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, format!("model={}\neffort={}\n", MODELS[model].1, EFFORTS[effort].0))
+}
+
+/// Which choice the picker asks for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Pick {
+    Model,
+    Effort,
+}
+
+impl Pick {
+    /// The rows to choose from: (name, a few words about it).
+    pub(crate) fn rows(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Pick::Model => &MODELS,
+            Pick::Effort => &EFFORTS,
+        }
+    }
+}
+
+/// The small list shown above the input to choose Claude's model or effort.
+pub(crate) struct Picker {
+    pub(crate) pick: Pick,
+    pub(crate) selected: usize,
+    /// ask's question: it is sent once the model and the effort are picked.
+    /// None for the `model` and `effort` commands, which only change the default.
+    pub(crate) question: Option<String>,
+}
+
+/// What one line of Claude's `--output-format stream-json` output says.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Stream {
+    /// A new piece of the answer's text.
+    Text(String),
+    /// How many tokens Claude wrote in its current message (sent when the message ends).
+    Tokens(u64),
+    /// Claude starts a new message, e.g. after reading one of your files.
+    NextMessage,
+    /// Something went wrong; the text says what.
+    Failed(String),
+    /// The end: all tokens used (read and written) and what it cost in US dollars.
+    Cost(u64, f64),
+    /// How full your 5-hour and weekly limits are, from 0.0 to 1.0.
+    Limits(f64, f64),
+    /// The chat's id, so the next question can carry on the same chat.
+    Chat(String),
+    /// Anything else (start-up info, thinking, tool calls): not shown.
+    Other,
+}
+
+/// Reads one line of stream-json. Each line is one JSON object; the ones we use look like:
+/// {"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}
+/// {"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":340}}}
+pub(crate) fn read_stream(line: &str) -> Stream {
+    if line.trim().is_empty() {
+        return Stream::Other;
+    }
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(line) else {
+        return Stream::Failed(line.to_string()); // not JSON: probably an error message, so show it
+    };
+    let event = &json["event"];
+    match (json["type"].as_str(), event["type"].as_str()) {
+        // Only text deltas have "text"; thinking and tool-call deltas are skipped.
+        (Some("stream_event"), Some("content_block_delta")) => match event["delta"]["text"].as_str() {
+            Some(text) => Stream::Text(text.to_string()),
+            None => Stream::Other,
+        },
+        (Some("stream_event"), Some("message_start")) => Stream::NextMessage,
+        (Some("stream_event"), Some("message_delta")) => event["usage"]["output_tokens"].as_u64().map_or(Stream::Other, Stream::Tokens),
+        (Some("result"), _) if json["is_error"] == true => {
+            Stream::Failed(json["result"].as_str().unwrap_or("Claude stopped with an error.").to_string())
+        }
+        (Some("result"), _) => {
+            let usage = &json["usage"];
+            let kinds = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
+            let tokens = kinds.iter().filter_map(|kind| usage[*kind].as_u64()).sum();
+            Stream::Cost(tokens, json["total_cost_usd"].as_f64().unwrap_or(0.0))
+        }
+        (Some("system"), _) if json["subtype"] == "init" => match json["session_id"].as_str() {
+            Some(id) => Stream::Chat(id.to_string()),
+            None => Stream::Other,
+        },
+        (Some("rate_limit_event"), _) => {
+            let windows = &json["rate_limit_info"]["unifiedWindows"];
+            match (windows["five_hour"]["utilization"].as_f64(), windows["seven_day"]["utilization"].as_f64()) {
+                (Some(five), Some(week)) => Stream::Limits(five, week),
+                _ => Stream::Other,
+            }
+        }
+        _ => Stream::Other,
+    }
+}
+
+/// Counts the tokens Claude wrote, for "↓ 340 tokens". The real count only comes at the end
+/// of each message, so until then it guesses from the text: about 4 letters per token.
+#[derive(Default)]
+pub(crate) struct TokenCount {
+    done: u64,     // tokens of the messages that are finished
+    reported: u64, // the real count of the current message, once it is sent
+    letters: u64,  // letters of text in the current message so far
+}
+
+impl TokenCount {
+    pub(crate) fn text(&mut self, text: &str) {
+        self.letters += text.chars().count() as u64;
+    }
+
+    pub(crate) fn reported(&mut self, tokens: u64) {
+        self.reported = tokens;
+    }
+
+    pub(crate) fn next_message(&mut self) {
+        self.done = self.total();
+        self.reported = 0;
+        self.letters = 0;
+    }
+
+    pub(crate) fn total(&self) -> u64 {
+        self.done + self.reported.max(self.letters / 4)
+    }
+}
+
+/// Everything Claude is told: the instruction, the screen, your notes, then your question.
+fn ask_prompt(screen: &str, notes: &str, question: &str) -> String {
+    let mut prompt = format!("{INSTRUCTION}\n\nThe last lines of their terminal:\n{screen}\n");
+    if !notes.trim().is_empty() {
+        prompt += &format!("Their project notes ({NOTES}):\n{notes}\n\n");
+    }
+    prompt + &format!("Their question: {question}\n")
+}
+
+impl App {
+    /// Opens the picker. ask passes its question; `model` and `effort` pass None.
+    pub(crate) fn open_picker(&mut self, pick: Pick, question: Option<String>) {
+        let selected = if pick == Pick::Model { self.model } else { self.effort };
+        self.picker = Some(Picker { pick, selected, question });
+    }
+
+    /// A key pressed while the picker is open: ↑/↓ choose, Enter confirms, Esc cancels.
+    pub(crate) fn picker_key(&mut self, key: KeyCode) {
+        let Some(mut picker) = self.picker.take() else { return };
+        let last = picker.pick.rows().len() - 1;
+        match key {
+            KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
+            KeyCode::Down => picker.selected = (picker.selected + 1).min(last),
+            KeyCode::Esc => return self.say("(cancelled)", Color::DarkGray),
+            KeyCode::Enter => {
+                match picker.pick {
+                    Pick::Model => self.model = picker.selected,
+                    Pick::Effort => self.effort = picker.selected,
+                }
+                // ask chooses the effort next.
+                if picker.pick == Pick::Model && picker.question.is_some() {
+                    return self.open_picker(Pick::Effort, picker.question);
+                }
+                if let Err(e) = save_settings(&settings_path(), self.model, self.effort) {
+                    self.say(&format!("Could not save the settings: {e}"), Color::LightRed);
+                }
+                return match picker.question {
+                    Some(question) => self.ask_claude(&question),
+                    None => self.say(&format!("Claude will use {} with {} effort.", MODELS[self.model].0, EFFORTS[self.effort].0), ACCENT),
+                };
+            }
+            _ => {}
+        }
+        self.picker = Some(picker); // still choosing
+    }
+
+    /// Runs `claude -p` in the background, in the project folder; its answer streams into the output.
+    pub(crate) fn ask_claude(&mut self, question: &str) {
+        if self.busy() {
+            return;
+        }
+        // Claude sees the end of this screen, so "why did that fail?" makes sense to it.
+        let first = self.lines.len().saturating_sub(100);
+        let screen: String = self.lines[first..].iter().map(|(line, _)| format!("{line}\n")).collect();
+        let notes = std::fs::read_to_string(NOTES).unwrap_or_default();
+        // Ultracode is switched on by its keyword in the question.
+        let question = if is_on("ultracode") { format!("ultracode {question}") } else { question.to_string() };
+        let prompt = ask_prompt(&screen, &notes, &question);
+        // Fast mode is a Claude Code setting; it goes in a file because Windows mangles quotes in arguments.
+        let fast = data_dir().join("ask-settings.json");
+        let fast_on = is_on("fast") && std::fs::write(&fast, r#"{"fastMode":true}"#).is_ok();
+        let folder = match claude_dir() {
+            Ok(folder) => folder,
+            Err(e) => return self.say(&format!("Could not make a folder for Claude: {e}"), Color::LightRed),
+        };
+        let start = |program: &Path| {
+            let mut claude = Command::new(program);
+            // stream-json: one JSON line per event, so the answer and token count arrive live.
+            claude.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+            claude.args(["--model", MODELS[self.model].1, "--effort", EFFORTS[self.effort].0]);
+            // Read-only tools: Claude can look at the project's files but not change them.
+            claude.args(["--allowedTools", "Read", "Glob", "Grep"]);
+            // Carry on the last chat, so "and why?" makes sense to Claude.
+            if let Ok(id) = std::fs::read_to_string(chat_path()) {
+                claude.args(["--resume", id.trim()]);
+            }
+            if fast_on {
+                claude.arg("--settings").arg(&fast);
+            }
+            claude.env("FORCE_COLOR", "0").current_dir(&folder);
+            crate::runner::spawn(claude)
+        };
+        // The prompt goes through stdin: as an argument, Windows would mangle its quotes.
+        let local = home().join(".local").join("bin").join("claude.exe");
+        match start("claude".as_ref()).or_else(|e| if local.exists() { start(&local) } else { Err(e) }) {
+            Ok(mut running) => {
+                running.send_all(prompt);
+                self.running = Some(running);
+                self.asking = true; // ui.rs shows the "* Thinking…" line until Claude is done
+                self.answer_open = false;
+                self.tokens = TokenCount::default();
+                self.started = Instant::now(); // don't count the time spent in the picker
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.say(
+                "Claude Code isn't installed (no `claude` command found). Get it from https://claude.com/claude-code",
+                Color::LightRed,
+            ),
+            Err(e) => self.say(&format!("Could not start Claude Code: {e}"), Color::LightRed),
+        }
+    }
+
+    /// Handles one line of Claude's stream-json output.
+    pub(crate) fn stream(&mut self, line: &str) {
+        match read_stream(line) {
+            Stream::Text(text) => {
+                self.tokens.text(&text);
+                self.add_answer(&text);
+            }
+            Stream::Tokens(tokens) => self.tokens.reported(tokens),
+            Stream::NextMessage => {
+                self.tokens.next_message();
+                self.answer_open = false; // a new message starts on a new line
+            }
+            Stream::Failed(text) => {
+                let _ = std::fs::remove_file(chat_path()); // maybe the old chat is gone: start a new one next time
+                self.say(&text, Color::LightRed);
+            }
+            Stream::Chat(id) => {
+                let _ = std::fs::write(chat_path(), id);
+            }
+            Stream::Cost(tokens, usd) => self.cost = Some((tokens, usd)),
+            Stream::Limits(five, week) => {
+                let _ = save_usage(five, week);
+                self.limits = Some((five, week));
+            }
+            Stream::Other => {}
+        }
+    }
+
+    /// Adds a piece of the answer. Pieces end mid-line, so the first part goes on the end of the
+    /// last answer line, and each "\n" starts a new line.
+    fn add_answer(&mut self, text: &str) {
+        for (i, piece) in text.split('\n').enumerate() {
+            let piece = piece.replace('\t', "    ");
+            match self.lines.last_mut() {
+                Some((line, color)) if i == 0 && self.answer_open && *color == ANSWER => line.push_str(&piece),
+                _ => self.say(&piece, ANSWER),
+            }
+        }
+        self.answer_open = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_stream_json_lines() {
+        let text = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Use \"&mut\"\nhere"}}}"#;
+        assert_eq!(read_stream(text), Stream::Text("Use \"&mut\"\nhere".into()));
+        let usage = r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":340}}}"#;
+        assert_eq!(read_stream(usage), Stream::Tokens(340));
+        let start = r#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"output_tokens":1}}}}"#;
+        assert_eq!(read_stream(start), Stream::NextMessage);
+        let thinking = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hmm"}}}"#;
+        assert_eq!(read_stream(thinking), Stream::Other);
+        assert_eq!(read_stream(r#"{"type":"system","subtype":"init","model":"claude-haiku-5-5"}"#), Stream::Other);
+        let done = r#"{"type":"result","is_error":false,"total_cost_usd":0.0032,"usage":{"input_tokens":2,"cache_read_input_tokens":100,"output_tokens":4}}"#;
+        assert_eq!(read_stream(done), Stream::Cost(106, 0.0032));
+        let limits = r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":0.86},"seven_day":{"utilization":0.58}}}}"#;
+        assert_eq!(read_stream(limits), Stream::Limits(0.86, 0.58));
+        let init = r#"{"type":"system","subtype":"init","session_id":"abc-123"}"#;
+        assert_eq!(read_stream(init), Stream::Chat("abc-123".into()));
+        assert_eq!(read_stream(r#"{"type":"result","is_error":true,"result":"Bad model"}"#), Stream::Failed("Bad model".into()));
+        assert_eq!(read_stream("Error: not logged in"), Stream::Failed("Error: not logged in".into()));
+        assert_eq!(read_stream(""), Stream::Other);
+    }
+
+    #[test]
+    fn counts_tokens() {
+        let mut tokens = TokenCount::default();
+        tokens.text("12345678"); // 8 letters: a guess of 2 tokens
+        assert_eq!(tokens.total(), 2);
+        tokens.reported(5); // the real count wins
+        assert_eq!(tokens.total(), 5);
+        tokens.next_message();
+        tokens.text("1234");
+        assert_eq!(tokens.total(), 6);
+    }
+
+    #[test]
+    fn saves_and_loads_settings() {
+        let path = std::env::temp_dir().join(format!("rusty-settings-test-{}", std::process::id())).join("settings.txt");
+        assert_eq!(load_settings(&path), (2, 0)); // no file yet: Haiku, low
+        save_settings(&path, 0, 2).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "model=claude-opus-5-5\neffort=high\n");
+        assert_eq!(load_settings(&path), (0, 2));
+        std::fs::write(&path, "effort = medium\nmodel=claude-fable-5-2\n").unwrap();
+        assert_eq!(load_settings(&path), (3, 1)); // any order, spaces allowed
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn prompt_has_notes_only_when_there_are_some() {
+        let prompt = ask_prompt("> run\n", "", "why?");
+        assert!(prompt.starts_with(INSTRUCTION) && prompt.ends_with("Their question: why?\n"));
+        assert!(!prompt.contains("NOTES.md"));
+        assert!(ask_prompt("", "- make a game", "next?").contains("NOTES.md):\n- make a game"));
+    }
+}

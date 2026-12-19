@@ -280,6 +280,7 @@ pub(crate) enum Click {
     PickerRow(usize), // a choice in the model/effort list: pick it
     QuestionRow(usize), // a choice on Claude's question card: send it to Claude
     ApprovalRow(usize), // Yes / Yes to all / No on Claude's change card
+    Link(String), // a web link: open it in the browser
     Input,            // the input line: move the cursor there
     Command(String),  // a command you ran earlier: type it again
     File(String),     // a place in an error, like "src/main.rs:4:20": open it in VS Code
@@ -313,6 +314,76 @@ fn end_problem(rows: &mut Vec<Line<'static>>, click_rows: &mut Vec<(usize, Click
 pub(crate) fn error_place(text: &str) -> Option<String> {
     let place = text.trim_start().strip_prefix("--> ")?.trim();
     place.contains(".rs:").then(|| place.to_string())
+}
+
+/// The first web link in a line, like https://doc.rust-lang.org/book.
+pub(crate) fn link_in(text: &str) -> Option<String> {
+    let start = text.find("https://").or_else(|| text.find("http://"))?;
+    let link = text[start..].split_whitespace().next()?.trim_end_matches(['.', ',', ';', ':', ')', ']', '>', '"', '\'', '`', '*']);
+    Some(link.to_string())
+}
+
+/// What a click on this line does: open its link, or its file or folder. And the text to underline.
+fn click_in(text: &str) -> Option<(String, Click)> {
+    match link_in(text) {
+        Some(link) => Some((link.clone(), Click::Link(link))),
+        None => file_in(text).map(|place| (place.clone(), Click::File(place))),
+    }
+}
+
+/// The first file or folder named in a line: `src/main.rs`, main.rs:4, C:\\Users\\you\\hello…
+pub(crate) fn file_in(text: &str) -> Option<String> {
+    if let Some(place) = error_place(text) {
+        return Some(place);
+    }
+    text.split_whitespace()
+        .map(|word| word.trim_matches(|c: char| "`'\"()[]<>,;!?*".contains(c)).trim_end_matches(['.', ':']))
+        .find(|word| looks_like_path(word))
+        .map(str::to_string)
+}
+
+fn looks_like_path(word: &str) -> bool {
+    if word.contains("://") || word.len() < 3 {
+        return false; // a web link, or too short
+    }
+    let path = word.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':'); // main.rs:4:20 -> main.rs
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+    let has_folder = path.contains(['\\', '/']);
+    match name.rsplit_once('.') {
+        // A name with an ending: in a folder (src/lib.rs), or a usual Rust project file (main.rs).
+        Some((stem, ending))
+            if !stem.is_empty()
+                && (1..=5).contains(&ending.len())
+                && ending.chars().all(|c| c.is_ascii_alphanumeric())
+                && !ending.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            has_folder || ["rs", "toml", "md", "txt", "json", "lock", "html", "css", "js", "py"].contains(&ending)
+        }
+        // A folder: only full ones, like C:\\Users\\you\\hello or ~\\rust-practice.
+        _ => {
+            let b = path.as_bytes();
+            (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || path.starts_with("~\\") || path.starts_with("~/")
+        }
+    }
+}
+
+/// Splits the spans so `place` is underlined and blue: it shows the line can be clicked.
+fn underline(spans: Vec<Span<'static>>, place: &str) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut done = false;
+    for span in spans {
+        match span.content.find(place) {
+            Some(at) if !done => {
+                let text = span.content.to_string();
+                out.push(Span::styled(text[..at].to_string(), span.style));
+                out.push(Span::styled(place.to_string(), span.style.fg(BLUE).underlined()));
+                out.push(Span::styled(text[at + place.len()..].to_string(), span.style));
+                done = true;
+            }
+            _ => out.push(span),
+        }
+    }
+    out
 }
 
 impl App {
@@ -389,7 +460,12 @@ impl App {
                     in_code = !in_code; // a fence starts or ends a code block; the fence itself isn't shown
                     continue;
                 }
-                let spans = if in_code { vec![Span::styled(format!("  {text}"), Style::new().fg(CODE))] } else { markdown(text) };
+                let mut spans = if in_code { vec![Span::styled(format!("  {text}"), Style::new().fg(CODE))] } else { markdown(text) };
+                // A link, file or folder Claude names can be clicked to open it.
+                if let Some((shown, click)) = click_in(text) {
+                    click_rows.push((rows.len(), click));
+                    spans = underline(spans, &shown);
+                }
                 let lead = if first_output { Span::from("● ").fg(TEXT) } else { Span::from("  ") };
                 push_spans(&mut rows, spans, width, lead, "  ");
                 first_output = false;
@@ -400,6 +476,9 @@ impl App {
                 push_wrapped(&mut rows, text, width, Span::from("▎ ").fg(ERROR), "  ", Style::new().fg(ERROR), (0, Style::new()));
             } else if *color == ACCENT {
                 // Notices from Rusty itself (welcome, mode changes) get Claude's salmon bar.
+                if let Some((_, click)) = click_in(text) {
+                    click_rows.push((rows.len(), click)); // e.g. the link to Claude's plans
+                }
                 push_wrapped(&mut rows, text, width, Span::from("▎ ").fg(ACCENT), "  ", Style::new().fg(TEXT), (0, Style::new()));
             } else {
                 let lead = if first_output { "  └ " } else { "    " };
@@ -407,8 +486,8 @@ impl App {
                 if start.starts_with("warning") || start.starts_with("error") {
                     in_warning = start.starts_with("warning");
                 }
-                if let Some(place) = error_place(text) {
-                    click_rows.push((rows.len(), Click::File(place)));
+                if let Some((_, click)) = click_in(text) {
+                    click_rows.push((rows.len(), click));
                 }
                 let (style, head) = output_style(text, *color, in_warning);
                 push_wrapped(&mut rows, text, width, Span::from(lead).fg(DIM), "    ", style, head);
@@ -738,6 +817,16 @@ mod tests {
     fn finds_places_in_errors() {
         assert_eq!(error_place("  --> src/main.rs:4:20"), Some("src/main.rs:4:20".into()));
         assert_eq!(error_place("error[E0382]: borrow of moved value"), None);
+        assert_eq!(file_in("Open `src/main.rs` and look at line 4."), Some("src/main.rs".into()));
+        assert_eq!(file_in("It's in C:\\Users\\you\\rust-practice\\hello."), Some("C:\\Users\\you\\rust-practice\\hello".into()));
+        assert_eq!(file_in("See main.rs:4:20 for it"), Some("main.rs:4:20".into()));
+        assert_eq!(file_in("Change Cargo.toml, e.g. add rand"), Some("Cargo.toml".into()));
+        assert_eq!(link_in("Read https://doc.rust-lang.org/book."), Some("https://doc.rust-lang.org/book".into()));
+        assert_eq!(link_in("[the book](https://doc.rust-lang.org/book)"), Some("https://doc.rust-lang.org/book".into()));
+        assert_eq!(link_in("no link here"), None);
+        for none in ["Use String::new() and io::stdin().read_line", "v1.9.1 is out", "see https://doc.rust-lang.org/book", "this and/or that", "e.g. self.x", "ab: 12:", "x1:"] {
+            assert_eq!(file_in(none), None, "{none}");
+        }
     }
 
     #[test]
@@ -927,7 +1016,7 @@ mod tests {
         save_preview(&mut app, "5-ask");
 
         // Claude asks something back: the end of its answer becomes a card.
-        for text in ["Your program runs! What next?", "", "❓ What do you want to build next?",
+        for text in ["Your program runs! Your code is in `src/main.rs`.", "Read more at https://doc.rust-lang.org/book", "", "❓ What do you want to build next?",
             "1. Guessing game — practise loops and reading input", "2. Todo list — practise structs and vectors",
             "3. Temperature converter — practise functions and maths"] {
             app.say(text, ANSWER);

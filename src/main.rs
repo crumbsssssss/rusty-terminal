@@ -544,16 +544,55 @@ impl App {
                         self.ask_claude(&format!("{ABOUT_ERROR}\n\n{error}"));
                     }
                     // VS Code's `code --goto file:line:column` opens the file at that spot.
-                    Click::File(place) => {
-                        let opened = std::process::Command::new("cmd").args(["/C", "code", "--goto", &place]).spawn();
+                    Click::File(place) => self.open_place(&place),
+                    Click::Link(link) => {
+                        // Windows' own way to open a link in your usual browser.
+                        let opened = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &link]).spawn();
                         match opened {
-                            Ok(_) => self.say(&format!("Opening {place} in VS Code…"), crate::ui::ACCENT),
-                            Err(e) => self.say(&format!("x Could not open VS Code: {e}"), crate::ui::ERROR),
+                            Ok(_) => self.say(&format!("Opening {link} in your browser…"), ACCENT),
+                            Err(e) => self.say(&format!("x Could not open the link: {e}"), ERROR),
                         }
                     }
                 }
             }
             _ => {}
+        }
+    }
+}
+
+impl App {
+    /// Opens a clicked file in VS Code at its line (or in File Explorer without VS Code); a folder in File Explorer.
+    fn open_place(&mut self, place: &str) {
+        use std::os::windows::process::CommandExt; // raw_arg: explorer needs /select,"path" exactly
+        use std::process::Command;
+        let name = place.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':'); // main.rs:4 -> main.rs
+        let line = &place[name.len()..];
+        let path = match name.strip_prefix('~') {
+            Some(rest) => commands::home().join(rest.trim_start_matches(['\\', '/'])),
+            None => std::path::PathBuf::from(name),
+        };
+        // A short path is from the current folder, or from the folder Claude works in.
+        let found = [std::env::current_dir().ok(), commands::claude_dir().ok()]
+            .into_iter()
+            .flatten()
+            .map(|folder| folder.join(&path))
+            .find(|full| full.exists());
+        let Some(full) = found else {
+            return self.say(&format!("x Couldn't find {place}"), ERROR);
+        };
+        let shown = full.display().to_string().replace('/', "\\");
+        let vs_code = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join("code.cmd").exists()));
+        let opened = if full.is_dir() {
+            Command::new("explorer").raw_arg(format!("\"{shown}\"")).spawn()
+        } else if vs_code {
+            Command::new("cmd").args(["/C", "code", "--goto"]).arg(format!("{shown}{line}")).spawn()
+        } else {
+            Command::new("explorer").raw_arg(format!("/select,\"{shown}\"")).spawn()
+        };
+        match opened {
+            Ok(_) if full.is_dir() || !vs_code => self.say(&format!("Showing {shown} in File Explorer…"), ACCENT),
+            Ok(_) => self.say(&format!("Opening {shown} in VS Code…"), ACCENT),
+            Err(e) => self.say(&format!("x Could not open it: {e}"), ERROR),
         }
     }
 }

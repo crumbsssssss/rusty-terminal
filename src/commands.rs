@@ -474,7 +474,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 16] = [
+const CHANGELOG: [(&str, &[&str]); 17] = [
+    ("1.9.2", &["Click a file or folder Claude names to open it (VS Code, or File Explorer)", "Click a web link to open it in your browser"]),
     ("1.9.1", &["remote now runs in the background: you stay in Rusty", "remote off stops it"]),
     ("1.9.0", &["Claude can make and change files for your project: you approve or deny each change", "remote: carry on with Claude from your phone or claude.ai", "Rusty finds your Claude plan and congratulates you on Pro, Max or Ultra", "Claude's commands are hidden if you don't have Claude Code and a paid plan"]),
     ("1.8.1", &["The question card's title is just \"Claude asks\""]),

@@ -24,7 +24,7 @@ const CODE: Color = Color::Rgb(140, 150, 205); // code blocks in Claude's answer
 pub const ANSWER: Color = Color::Rgb(221, 221, 221);
 
 /// The themes, as (name, what it looks like). `theme NAME` picks one.
-pub(crate) const THEMES: [(&str, &str); 15] = [
+pub(crate) const THEMES: [(&str, &str); 16] = [
     ("claude", "Claude Code's colours (the default)"),
     ("rust", "warm rusty orange"),
     ("ocean", "cool blues and teal"),
@@ -40,6 +40,7 @@ pub(crate) const THEMES: [(&str, &str); 15] = [
     ("neon", "bright cyan and magenta"),
     ("gold", "amber and gold on black"),
     ("snow", "soft blue on white"),
+    ("mine", "your own colours (type color to pick them, the logo too)"),
 ];
 
 /// The newer themes as plain colour lists, in this order:
@@ -61,6 +62,21 @@ const PALETTES: [(&str, [(u8, u8, u8); 8]); 10] = [
 /// `background` is true for a cell's background colour.
 pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
     let rgb = |r, g, b| Color::Rgb(r, g, b);
+    if theme == "mine" {
+        let slot = crate::mytheme::slot; // your own colours, in the same order as SLOTS in mytheme.rs
+        return match color {
+            ACCENT => slot(0),
+            BLUE => slot(1),
+            SHIMMER => slot(2),
+            TEXT | ANSWER | Color::White => slot(3),
+            DIM | Color::DarkGray => slot(4),
+            COMMAND_BG => slot(5),
+            CODE => slot(6),
+            Color::Reset if background => slot(7),
+            Color::Reset => slot(3),
+            _ => color,
+        };
+    }
     if let Some((_, palette)) = PALETTES.iter().find(|(name, _)| *name == theme) {
         let pick = |i: usize| rgb(palette[i].0, palette[i].1, palette[i].2);
         return match color {
@@ -1036,6 +1052,24 @@ mod tests {
         });
         app.asking = true;
         save_preview(&mut app, "9-approve");
+
+        // Your own theme: the colour list, and a project zipped to share.
+        crate::mytheme::use_for_test([[255, 79, 163], [92, 225, 230], [255, 209, 234], [242, 242, 242], [138, 138, 168], [42, 33, 64], [155, 231, 255], [20, 15, 34], [255, 79, 163], [255, 255, 255]]);
+        app.theme = "mine".into();
+        app.approval = None;
+        app.asking = false;
+        app.lines.clear();
+        app.say("> color", TEXT);
+        for (line, color) in crate::commands::color_lines() {
+            app.say(&line, color);
+        }
+        app.say("> color highlight #5ce1e6", TEXT);
+        app.say("highlight is now #5ce1e6. Theme: mine", ACCENT);
+        app.say("> share", TEXT);
+        app.say("Zipped hello to C:\\Users\\you\\Desktop\\hello.zip (without target and .git). Send it to a friend: they unzip it, go into it and type run.", ACCENT);
+        save_preview(&mut app, "11-mine");
+        std::fs::write("previews/11-mine-logo.ico", crate::logo::ico("mine")).unwrap();
+        app.theme = "claude".into();
         app.asking = false;
         app.approval = None;
 

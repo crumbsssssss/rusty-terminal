@@ -8,6 +8,11 @@ use ratatui::style::Color;
 
 /// The logo's colours for a theme: (tile top-left, tile bottom-right, the ">_" mark).
 fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
+    if theme == "mine" {
+        // Your own tile and mark colours: the tile goes from a bit lighter to a bit darker, like the others.
+        let (tile, mark) = crate::mytheme::logo();
+        return (tile.map(|c| c + (255 - c) / 4), tile.map(|c| (c as u16 * 72 / 100) as u8), mark);
+    }
     let accent = match crate::ui::themed(theme, crate::ui::ACCENT, false) {
         Color::Rgb(r, g, b) => [r, g, b],
         _ => [215, 119, 87],
@@ -165,7 +170,9 @@ fn bitmap(pixels: &[[u8; 4]], n: usize) -> Vec<u8> {
 /// Returns the icon file. With `wait`, it waits until the shortcuts are made (for the setup page).
 pub(crate) fn update_icons(theme: &str, wait: bool) -> std::path::PathBuf {
     let dir = crate::commands::data_dir();
-    let icon = dir.join("icons").join(format!("{theme}.ico"));
+    // Your own theme's icon gets a new name for new colours: Windows remembers an icon by its file name.
+    let name = if theme == "mine" { format!("mine-{}", crate::mytheme::tag()) } else { theme.to_string() };
+    let icon = dir.join("icons").join(format!("{name}.ico"));
     let data = ico(theme);
     if fs::create_dir_all(dir.join("icons")).is_err() || fs::write(&icon, &data).is_err() {
         return icon;

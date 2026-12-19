@@ -7,6 +7,7 @@
 mod ask;
 mod commands;
 mod logo;
+mod mytheme;
 mod runner;
 mod approve;
 mod plan;
@@ -584,7 +585,7 @@ impl App {
         let vs_code = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join("code.cmd").exists()));
         let opened = if full.is_dir() {
             Command::new("explorer").raw_arg(format!("\"{shown}\"")).spawn()
-        } else if vs_code {
+        } else if vs_code && !full.extension().is_some_and(|e| ["zip", "exe", "png", "jpg", "ico"].contains(&e.to_string_lossy().to_lowercase().as_str())) {
             Command::new("cmd").args(["/C", "code", "--goto"]).arg(format!("{shown}{line}")).spawn()
         } else {
             Command::new("explorer").raw_arg(format!("/select,\"{shown}\"")).spawn()

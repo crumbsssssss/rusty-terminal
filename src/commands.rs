@@ -87,6 +87,8 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("effort", "", "Pick how hard Claude thinks"),
     ("usage", "", "Show your 5-hour and weekly Claude limits"),
     ("theme", "NAME", "Change the colours (type theme to see them all)"),
+    ("color", "NAME #HEX", "Pick your own colours, the logo too (theme mine)"),
+    ("share", "", "Zip your project to send to a friend (without target)"),
     ("changelog", "", "What is new in each version"),
     ("credits", "", "Who made Rusty Terminal"),
     ("update", "", "Get the newest version of Rusty"),
@@ -248,6 +250,8 @@ pub(crate) const HELP: &[&str] = &[
     "  remote  off       use Claude from your phone or claude.ai; remote off stops it",
     "  ask QUESTION      ask Claude; it sees your screen, files and notes, and remembers the chat",
     "  theme NAME        change the colours (type theme to see them all)",
+    "  color NAME #HEX   pick your own colours, the logo too (color shows them all)",
+    "  share             zip your project for a friend (without the big target folder)",
     "  changelog         what is new in each version",
     "  credits           who made Rusty Terminal",
     "  update            get the newest version of Rusty",
@@ -278,6 +282,8 @@ pub(crate) enum Action {
     Limits,
     NewChat,
     Theme(String),
+    Color(String), // "", "reset" or "NAME #HEX"
+    Share,
     Why,
     Guide,
     Changelog,
@@ -335,6 +341,8 @@ pub(crate) fn parse(input: &str) -> Action {
         "credits" => return Action::Credits,
         "update" | "upgrade" => return Action::Update,
         "theme" => return Action::Theme(arg.to_lowercase()),
+        "color" | "colour" | "colors" | "colours" => return Action::Color(arg.to_lowercase()),
+        "share" => return Action::Share,
         "ultracode" | "fastmode" | "fast" => {
             let name = if cmd == "ultracode" { "ultracode" } else { "fast" };
             let on = match arg {
@@ -413,6 +421,20 @@ fn append_note(path: &Path, text: &str) -> io::Result<()> {
 
 /// Rusty Terminal's own folder, where the log for Claude and the /rust flag live.
 /// Is Claude Code on this computer? (claude.exe in the usual place or on the PATH.)
+/// The "color" list: each of your colours, written in that colour (too-dark ones in gray, to stay readable).
+pub(crate) fn color_lines() -> Vec<(String, Color)> {
+    let colours = crate::mytheme::colours();
+    crate::mytheme::SLOTS
+        .iter()
+        .zip(colours)
+        .map(|((name, about, _), [r, g, b])| {
+            let bright = 0.3 * r as f32 + 0.59 * g as f32 + 0.11 * b as f32;
+            let shown = if bright < 60.0 { Color::Rgb(150, 150, 150) } else { Color::Rgb(r, g, b) };
+            (format!("  {name:<11} {}  {about}", crate::mytheme::hex([r, g, b])), shown)
+        })
+        .collect()
+}
+
 /// Commands that need Claude: hidden from people without Claude Code and a paid plan.
 const CLAUDE_COMMANDS: &[&str] = &["claude", "remote", "askclaude", "ask", "model", "effort", "usage", "why", "newchat", "ultracode", "fastmode"];
 
@@ -474,7 +496,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 17] = [
+const CHANGELOG: [(&str, &[&str]); 18] = [
+    ("1.10.0", &["theme mine: pick your own hex colours, the logo too (type color)", "share: zip your project onto the Desktop for a friend"]),
     ("1.9.2", &["Click a file or folder Claude names to open it (VS Code, or File Explorer)", "Click a web link to open it in your browser"]),
     ("1.9.1", &["remote now runs in the background: you stay in Rusty", "remote off stops it"]),
     ("1.9.0", &["Claude can make and change files for your project: you approve or deny each change", "remote: carry on with Claude from your phone or claude.ai", "Rusty finds your Claude plan and congratulates you on Pro, Max or Ultra", "Claude's commands are hidden if you don't have Claude Code and a paid plan"]),
@@ -561,13 +584,7 @@ impl App {
             }
             Action::Theme(name) => match crate::ui::THEMES.iter().find(|(theme, _)| *theme == name) {
                 Some((theme, _)) => {
-                    self.theme = theme.to_string();
-                    crate::ui::window_background(theme);
-                    let icon = crate::logo::update_icons(theme, false); // the icon and shortcuts follow the theme
-                    crate::taskbar::apply(&icon); // and the taskbar button
-                    self.logo_dirty = true;
-                    let _ = std::fs::create_dir_all(data_dir());
-                    let _ = std::fs::write(data_dir().join("theme.txt"), theme);
+                    self.use_theme(theme);
                     self.say(&format!("Theme: {theme}"), ACCENT);
                 }
                 None => {
@@ -577,6 +594,35 @@ impl App {
                     }
                 }
             },
+            Action::Color(arg) => {
+                let words: Vec<&str> = arg.split_whitespace().collect();
+                match words[..] {
+                    [] => {
+                        self.say("Your own colours (theme mine). Change one like this: color accent #ff8800", ACCENT);
+                        for (line, color) in color_lines() {
+                            self.say(&line, color);
+                        }
+                        self.say("color reset goes back to the start. Get hex codes from any colour picker online.", ACCENT);
+                    }
+                    ["reset"] => match crate::mytheme::reset() {
+                        Ok(()) => {
+                            self.use_theme("mine");
+                            self.say("Your colours are back to the start. Theme: mine", ACCENT);
+                        }
+                        Err(e) => self.say(&format!("x Could not save your colours: {e}"), ERROR),
+                    },
+                    [name, value] => match crate::mytheme::set(name, value) {
+                        Ok(()) => {
+                            self.use_theme("mine");
+                            let hex = crate::mytheme::parse_hex(value).map(crate::mytheme::hex).unwrap_or_default();
+                            self.say(&format!("{name} is now {hex}. Theme: mine"), ACCENT);
+                        }
+                        Err(why) => self.say(&format!("x {why}"), ERROR),
+                    },
+                    _ => self.say("Use it like this: color accent #ff8800 (type color to see every name)", ACCENT),
+                }
+            }
+            Action::Share => self.share(),
             Action::NewChat => {
                 let _ = std::fs::remove_file(crate::ask::chat_path());
                 self.say("New chat: Claude forgets what you asked before.", ACCENT);
@@ -662,6 +708,47 @@ impl App {
 
     /// Claude mode: Claude Code (with all its own commands) takes over this window.
     /// Typing rusty (or /exit) in Claude brings Rusty Terminal back.
+    /// Switches to a theme: the screen, the window, the logo, the icons and the taskbar button.
+    fn use_theme(&mut self, theme: &str) {
+        self.theme = theme.to_string();
+        crate::ui::window_background(theme);
+        let icon = crate::logo::update_icons(theme, false); // the icon and shortcuts follow the theme
+        crate::taskbar::apply(&icon); // and the taskbar button
+        self.logo_dirty = true;
+        let _ = std::fs::create_dir_all(data_dir());
+        let _ = std::fs::write(data_dir().join("theme.txt"), theme);
+    }
+
+    /// share: zips this project onto your Desktop, without target (big, and rebuilt anyway) and .git.
+    fn share(&mut self) {
+        let Ok(folder) = std::env::current_dir() else { return };
+        let Some(name) = folder.file_name().map(|n| n.to_string_lossy().to_string()) else { return };
+        if !folder.join("Cargo.toml").exists() {
+            return self.say("Go into a project first (cd NAME), then type share.", ACCENT);
+        }
+        let desktop = ["OneDrive\\Desktop", "Desktop"].map(|d| home().join(d)).into_iter().find(|d| d.exists()).unwrap_or_else(home);
+        let zip = desktop.join(format!("{name}.zip"));
+        let _ = std::fs::remove_file(&zip); // a fresh zip, not one added to
+        // Windows' own tar makes zip files (-a picks the format from ".zip").
+        let tar = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join("tar.exe");
+        let made = Command::new(tar)
+            .args(["-a", "-c", "-f"])
+            .arg(&zip)
+            .args(["--exclude=target", "--exclude=.git", "-C"])
+            .arg(folder.parent().unwrap_or(&folder))
+            .arg(&name)
+            .stdin(std::process::Stdio::null())
+            .output();
+        match made {
+            Ok(out) if out.status.success() => self.say(
+                &format!("Zipped {name} to {} (without target and .git). Send it to a friend: they unzip it, go into it and type run.", zip.display()),
+                ACCENT,
+            ),
+            Ok(out) => self.say(&format!("x Could not zip it: {}", String::from_utf8_lossy(&out.stderr).trim()), ERROR),
+            Err(e) => self.say(&format!("x Could not zip it: {e}"), ERROR),
+        }
+    }
+
     /// Back into Rusty's screen after a full-window page (an update, the congratulations).
     pub(crate) fn come_back(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
         *terminal = ratatui::init();

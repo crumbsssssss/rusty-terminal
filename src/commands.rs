@@ -23,7 +23,7 @@ fn books() -> [PathBuf; 2] {
 
 /// Commands that just run a program: (what you type, what it runs, usage line if it needs an argument).
 /// Anything typed after the command goes on the end, so `run -- 5` runs `cargo run -- 5`.
-const PROGRAMS: [(&str, &str, Option<&str>); 22] = [
+const PROGRAMS: [(&str, &str, Option<&str>); 21] = [
     ("new", "cargo new", Some("new NAME   e.g. new hello")),
     ("run", "cargo run", None),
     ("build", "cargo build", None),
@@ -37,7 +37,6 @@ const PROGRAMS: [(&str, &str, Option<&str>); 22] = [
     ("doc", "cargo doc --open", None),
     ("add", "cargo add", Some("add CRATE   e.g. add rand")),
     ("remove", "cargo remove", Some("remove CRATE   e.g. remove rand")),
-    ("update", "cargo update", None),
     ("tree", "cargo tree", None),
     ("search", "cargo search", Some("search WORDS   e.g. search json")),
     ("install", "cargo install", Some("install CRATE   e.g. install ripgrep")),
@@ -73,7 +72,6 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("doc", "", "Make the docs and open them"),
     ("add", "CRATE", "Add a crate (a library) to your project"),
     ("remove", "CRATE", "Take a crate out of your project"),
-    ("update", "", "Get newer versions of your crates"),
     ("tree", "", "Show which crates use which"),
     ("search", "WORDS", "Find crates on crates.io"),
     ("install", "CRATE", "Install a program made in Rust"),
@@ -239,7 +237,7 @@ pub(crate) const HELP: &[&str] = &[
     "Crates (libraries):",
     "  add CRATE         add one            remove CRATE     take one out",
     "  search WORDS      find one           install CRATE    install a program",
-    "  update  tree      get newer ones, or show what uses what",
+    "  tree              show which crates use which (cargo update gets newer ones)",
     "Rust itself:",
     "  version  rustup   show your Rust version, or update Rust",
     "  book              open your Rust Academy book",
@@ -456,7 +454,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 11] = [
+const CHANGELOG: [(&str, &[&str]); 12] = [
+    ("1.7.2", &["update now always means Rusty's updater; type cargo update for newer crates"]),
     ("1.7.1", &["Rusty is on GitHub under the MIT license", "No more folders that only work on Crumbs' computer"]),
     ("1.7.0", &["Updates: Rusty tells you when a new version is out", "Type update (or click the notice), pick Update now or Not now, and watch the percent bar"]),
     ("1.6.1", &["Rusty Terminal Setup.exe: send it to friends, double-click it, and it installs everything", "The program file shows Rusty's logo"]),

@@ -278,6 +278,7 @@ fn output_style(text: &str, color: Color, in_warning: bool) -> (Style, (usize, S
 pub(crate) enum Click {
     ListRow(usize),   // a command in the suggestion list: fill it in
     PickerRow(usize), // a choice in the model/effort list: pick it
+    QuestionRow(usize), // a choice on Claude's question card: send it to Claude
     Input,            // the input line: move the cursor there
     Command(String),  // a command you ran earlier: type it again
     File(String),     // a place in an error, like "src/main.rs:4:20": open it in VS Code
@@ -319,12 +320,17 @@ impl App {
         let list_height = list.len().min(LIST_ROWS);
         // The model/effort picker: a title row and one row per choice.
         let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows().len() + 1);
+        // Claude's question card: borders, the question, a gap, each choice (and its words), "something else", hints.
+        let question_height = self.question.as_ref().map_or(0, |q| {
+            // 2 borders + question + gap + "something else" + gap + hints = 7, plus the choices.
+            7 + q.options.iter().map(|(_, about)| if about.is_empty() { 1 } else { 2 }).sum::<usize>()
+        });
         // Hide the header on short windows so the output still has room.
         let header_height = if frame.area().height >= 16 { 4 } else { 0 };
         let [header, output, popup, rule_top, input, rule_bottom, mode] = Layout::vertical([
             Length(header_height),
             Min(1),
-            Length((list_height + picker_height) as u16),
+            Length((list_height + picker_height + question_height) as u16),
             Length(1),
             Length(1),
             Length(1),
@@ -511,6 +517,30 @@ impl App {
             frame.render_widget(Paragraph::new(lines), popup);
         }
 
+        // Claude's question card, drawn like Claude Code's: a rounded box, ❯ on the chosen row.
+        if let Some(question) = &self.question {
+            let card = Rect { y: popup.y + popup.height - question_height as u16, height: question_height as u16, ..popup };
+            let mut lines = vec![Line::from(format!(" {}", question.text)).fg(TEXT).bold(), Line::from("")];
+            let rows = question.options.iter().map(|(label, about)| (label.as_str(), about.as_str())).chain([("Type something else", "")]);
+            for (i, (label, about)) in rows.enumerate() {
+                let picked = i == question.selected;
+                let row = Rect { y: card.y + 1 + lines.len() as u16, height: 1 + u16::from(!about.is_empty()), ..card };
+                self.clickable.push((row, Click::QuestionRow(i)));
+                let style = if picked { Style::new().fg(BLUE).bold() } else { Style::new().fg(TEXT) };
+                lines.push(Line::from(vec![Span::from(if picked { " ❯ " } else { "   " }).fg(BLUE), Span::styled(format!("{}. {label}", i + 1), style)]));
+                if !about.is_empty() {
+                    lines.push(Line::from(format!("      {about}")).fg(DIM));
+                }
+            }
+            lines.extend([Line::from(""), Line::from(" Enter to select · ↑/↓ to navigate · 1-9 to pick · Esc to close").fg(DIM)]);
+            let block = ratatui::widgets::Block::bordered()
+                .border_type(ratatui::widgets::BorderType::Rounded)
+                .border_style(Style::new().fg(DIM))
+                .title(Span::from(" ❓ Claude asks ").fg(ACCENT).bold());
+            frame.render_widget(ratatui::widgets::Clear, card);
+            frame.render_widget(Paragraph::new(lines).block(block), card);
+        }
+
         // Thin lines above and below the input row, like Claude Code. The top one
         // also says when list rows or output rows are hidden.
         let rule = Line::from("─".repeat(frame.area().width as usize)).fg(Color::DarkGray);
@@ -562,7 +592,9 @@ impl App {
             ))
             .fg(DIM),
         ];
-        if self.picker.is_some() {
+        if self.question.is_some() {
+            spans.push(Span::from("  · Claude is asking you something").fg(ACCENT));
+        } else if self.picker.is_some() {
             spans.push(Span::from("  · ↑/↓ choose · Enter confirm · Esc cancel").fg(DIM));
         } else if self.asking {
             spans.push(Span::from("  ● asking Claude…").fg(Color::Yellow).bold());
@@ -857,5 +889,15 @@ mod tests {
         app.asking = false;
         app.say("* Worked for 14.5s · 42768 tokens · $0.0033 · 5h 4% · week 60%", Color::DarkGray);
         save_preview(&mut app, "5-ask");
+
+        // Claude asks something back: the end of its answer becomes a card.
+        for text in ["Your program runs! What next?", "", "❓ What do you want to build next?",
+            "1. Guessing game — practise loops and reading input", "2. Todo list — practise structs and vectors",
+            "3. Temperature converter — practise functions and maths"] {
+            app.say(text, ANSWER);
+        }
+        app.find_question();
+        app.say("* Worked for 6.2s · 21040 tokens · $0.0019", Color::DarkGray);
+        save_preview(&mut app, "8-question");
     }
 }

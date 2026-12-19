@@ -8,6 +8,7 @@ mod ask;
 mod commands;
 mod logo;
 mod runner;
+mod question;
 mod setup;
 mod taskbar;
 mod update;
@@ -54,6 +55,7 @@ struct App {
     show_all: bool,           // Tab on an empty input shows every command
     rust_version: String,
     picker: Option<Picker>, // the model/effort picker, while it is open
+    question: Option<question::Question>, // Claude's question card, while it is open
     model: usize,           // which of ask::MODELS ask uses
     effort: usize,          // which of ask::EFFORTS ask uses
     tokens: TokenCount,     // tokens Claude wrote for the current question
@@ -99,6 +101,7 @@ impl App {
             show_all: false,
             rust_version,
             picker: None,
+            question: None,
             model,
             effort,
             tokens: TokenCount::default(),
@@ -137,7 +140,7 @@ impl App {
 
     /// The commands to suggest above the input (none while a program runs).
     fn suggestions(&self) -> Vec<&'static (&'static str, &'static str, &'static str)> {
-        if self.running.is_some() || self.picker.is_some() {
+        if self.running.is_some() || self.picker.is_some() || self.question.is_some() {
             Vec::new()
         } else if self.show_all && self.input.is_empty() {
             COMMANDS.iter().collect()
@@ -180,6 +183,9 @@ impl App {
                 }
             }
             if code == 0 {
+                if was_asking {
+                    self.find_question(); // Claude asked you something: show it as a card
+                }
                 self.say(&time, Color::DarkGray);
                 return;
             }
@@ -240,6 +246,11 @@ impl App {
                 continue; // Windows also sends key releases; ignore them
             }
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            // Claude's question card takes every key while it is open (Ctrl+C closes it, like Esc).
+            if self.question.is_some() {
+                self.question_key(if ctrl && key.code == KeyCode::Char('c') { KeyCode::Esc } else { key.code });
+                continue;
+            }
             // The model/effort picker takes every key while it is open (Ctrl+C cancels it, like Esc).
             if self.picker.is_some() {
                 self.picker_key(if ctrl && key.code == KeyCode::Char('c') { KeyCode::Esc } else { key.code });
@@ -476,6 +487,12 @@ impl App {
                     Click::ListRow(i) => {
                         if let Some((name, args, _)) = self.suggestions().get(i).copied() {
                             self.set_input(if args.is_empty() { name.to_string() } else { format!("{name} ") });
+                        }
+                    }
+                    Click::QuestionRow(i) => {
+                        if let Some(mut question) = self.question.take() {
+                            question.selected = i;
+                            self.answer_question(question);
                         }
                     }
                     Click::PickerRow(i) => {

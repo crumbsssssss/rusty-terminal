@@ -223,7 +223,8 @@ impl TokenCount {
 
 /// Everything Claude is told: the instruction, the screen, your notes, then your question.
 fn ask_prompt(screen: &str, notes: &str, question: &str) -> String {
-    let mut prompt = format!("{INSTRUCTION}\n\nThe last lines of their terminal:\n{screen}\n");
+    let how_to_ask = crate::question::HOW_TO_ASK;
+    let mut prompt = format!("{INSTRUCTION} {how_to_ask}\n\nThe last lines of their terminal:\n{screen}\n");
     if !notes.trim().is_empty() {
         prompt += &format!("Their project notes ({NOTES}):\n{notes}\n\n");
     }

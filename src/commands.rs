@@ -500,7 +500,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 19] = [
+const CHANGELOG: [(&str, &[&str]); 20] = [
+    ("1.10.2", &["The model list goes from Haiku to Fable"]),
     ("1.10.1", &["github: opens Rusty's open-source code on GitHub (the link is in credits too)"]),
     ("1.10.0", &["theme mine: pick your own hex colours, the logo too (type color)", "share: zip your project onto the Desktop for a friend"]),
     ("1.9.2", &["Click a file or folder Claude names to open it (VS Code, or File Explorer)", "Click a web link to open it in your browser"]),

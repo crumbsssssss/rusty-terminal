@@ -15,10 +15,11 @@ use crate::commands::{NOTES, claude_dir, data_dir, home};
 use crate::ui::{ACCENT, ANSWER};
 
 /// The Claude models ask can use: (name shown, id for --model).
+/// From the fastest to the strongest.
 pub(crate) const MODELS: [(&str, &str); 4] = [
-    ("Opus 5.5", "claude-opus-5-5"),
-    ("Sonnet 5.5", "claude-sonnet-5-5"),
     ("Haiku 5.5", "claude-haiku-5-5"),
+    ("Sonnet 5.5", "claude-sonnet-5-5"),
+    ("Opus 5.5", "claude-opus-5-5"),
     ("Fable 5.2", "claude-fable-5-2"),
 ];
 
@@ -90,7 +91,7 @@ pub(crate) fn load_settings(path: &Path) -> (usize, usize) {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     // The value of a "key=value" line, e.g. value("effort") gives "low".
     let value = |key: &str| text.lines().find_map(|line| line.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim()));
-    let model = MODELS.iter().position(|(_, id)| value("model") == Some(*id)).unwrap_or(2);
+    let model = MODELS.iter().position(|(_, id)| value("model") == Some(*id)).unwrap_or(0); // Haiku: quick and cheap
     let effort = EFFORTS.iter().position(|(level, _)| value("effort") == Some(*level)).unwrap_or(0);
     (model, effort)
 }
@@ -430,10 +431,10 @@ mod tests {
     #[test]
     fn saves_and_loads_settings() {
         let path = std::env::temp_dir().join(format!("rusty-settings-test-{}", std::process::id())).join("settings.txt");
-        assert_eq!(load_settings(&path), (2, 0)); // no file yet: Haiku, low
-        save_settings(&path, 0, 2).unwrap();
+        assert_eq!(load_settings(&path), (0, 0)); // no file yet: Haiku, low
+        save_settings(&path, 2, 2).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "model=claude-opus-5-5\neffort=high\n");
-        assert_eq!(load_settings(&path), (0, 2));
+        assert_eq!(load_settings(&path), (2, 2));
         std::fs::write(&path, "effort = medium\nmodel=claude-fable-5-2\n").unwrap();
         assert_eq!(load_settings(&path), (3, 1)); // any order, spaces allowed
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

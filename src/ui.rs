@@ -418,12 +418,18 @@ impl App {
         });
         // Hide the header on short windows so the output still has room.
         let header_height = if frame.area().height >= 16 { 4 } else { 0 };
+        // Long input wraps onto more rows (up to 8, then it scrolls), so you always see what you type.
+        let text_width = frame.area().width.saturating_sub(2).max(1) as usize; // "› " takes 2 columns
+        let letters: Vec<char> = self.input.chars().collect();
+        let input_rows = if self.search.is_some() { 1 } else { (letters.len() / text_width + 1).min(8) };
+        let first_row = (self.cursor / text_width + 1).saturating_sub(input_rows); // keep the cursor's row in view
+        self.input_wrap = (first_row, text_width);
         let [header, output, popup, rule_top, input, rule_bottom, mode] = Layout::vertical([
             Length(header_height),
             Min(1),
             Length((list_height + picker_height + question_height + approval_height) as u16),
             Length(1),
-            Length(1),
+            Length(input_rows as u16),
             Length(1),
             Length(1),
         ])
@@ -679,28 +685,34 @@ impl App {
         frame.render_widget(Line::from(note).fg(DIM).right_aligned(), rule_top);
 
         // Input row, with the cursor where the user is editing.
-        // shortcut: very long input runs off the right edge; add horizontal scrolling if it bothers anyone.
         // After Ctrl+A the whole input is selected: white text on a selection blue.
         let input_style = if self.input_selected { Style::new().fg(Color::White).bg(SELECTED) } else { Style::new().fg(TEXT) };
         let prompt = match &self.search {
             // Ctrl+R: "search: car → cargo run"
             Some((query, skip)) => {
                 let found = crate::find_in_history(&self.history, query, *skip).map_or("(no match)", |line| line.as_str());
-                Line::from(vec![
+                vec![Line::from(vec![
                     Span::from("search: ").fg(ACCENT),
                     Span::from(query.as_str()).fg(TEXT),
                     Span::from(" → ").fg(DIM),
                     Span::from(found).fg(BLUE),
                     Span::from("   Enter take it · Ctrl+R older · Esc cancel").fg(DIM),
-                ])
+                ])]
             }
-            None => Line::from(vec![Span::from("› ").fg(TEXT), Span::styled(self.input.as_str(), input_style)]),
+            // Each row holds text_width letters; the first starts with "› ", the others line up under it.
+            None => (first_row..first_row + input_rows)
+                .map(|row| {
+                    let piece: String = letters.iter().skip(row * text_width).take(text_width).collect();
+                    Line::from(vec![Span::from(if row == 0 { "› " } else { "  " }).fg(TEXT), Span::styled(piece, input_style)])
+                })
+                .collect(),
         };
-        frame.render_widget(prompt, input);
+        frame.render_widget(Paragraph::new(prompt), input);
         self.clickable.push((input, Click::Input));
-        let cursor_x = input.x + 2 + self.cursor as u16;
+        let row = (self.cursor / text_width).saturating_sub(first_row) as u16;
+        let cursor_x = input.x + 2 + (self.cursor % text_width) as u16;
         // Keep the cursor on screen, even on a very narrow window.
-        self.cursor_spot = (cursor_x.min(input.right().saturating_sub(1)), input.y);
+        self.cursor_spot = (cursor_x.min(input.right().saturating_sub(1)), input.y + row.min(input.height.saturating_sub(1)));
         frame.set_cursor_position(self.cursor_spot);
 
         // Mode line. Ctrl+C stops a running program, otherwise it quits the app.
@@ -940,6 +952,21 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("previews");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{name}.svg")), svg).unwrap();
+    }
+
+    #[test]
+    fn long_input_wraps_onto_more_rows() {
+        let mut app = crate::App::new();
+        app.input = "a".repeat(250); // a 40-wide screen holds 38 letters a row: 7 rows
+        app.cursor = 250;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 30)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let input = app.clickable.iter().find(|(_, click)| *click == Click::Input).unwrap().0;
+        assert_eq!(input.height, 7);
+        assert_eq!(app.cursor_spot, (2 + 250 % 38, input.y + 6)); // the cursor sits after the last letter
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, input.y)].symbol(), "›");
+        assert_eq!(buffer[(2, input.y + 1)].symbol(), "a"); // the next row lines up under the first
     }
 
     #[test]

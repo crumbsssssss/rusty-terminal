@@ -62,6 +62,7 @@ struct App {
     question: Option<question::Question>, // Claude's question card, while it is open
     approval: Option<approve::Approval>, // Claude wants to change a file: the Yes/No card
     allow_changes: bool, // "Yes, and allow all changes" was picked for this answer
+    input_wrap: (usize, usize), // the input's first shown row and letters per row (set while drawing)
     model: usize,           // which of ask::MODELS ask uses
     effort: usize,          // which of ask::EFFORTS ask uses
     tokens: TokenCount,     // tokens Claude wrote for the current question
@@ -110,6 +111,7 @@ impl App {
             question: None,
             approval: None,
             allow_changes: false,
+            input_wrap: (0, 1),
             model,
             effort,
             tokens: TokenCount::default(),
@@ -530,9 +532,11 @@ impl App {
                         self.picker_key(KeyCode::Enter);
                     }
                     Click::Input => {
-                        // "› " takes 2 columns, then each letter one.
-                        let column = mouse.column.saturating_sub(area.x + 2) as usize;
-                        self.cursor = column.min(self.input.chars().count());
+                        // "› " takes 2 columns, then each letter one; long input wraps onto more rows.
+                        let (first_row, width) = self.input_wrap;
+                        let column = (mouse.column.saturating_sub(area.x + 2) as usize).min(width - 1);
+                        let row = first_row + mouse.row.saturating_sub(area.y) as usize;
+                        self.cursor = (row * width + column).min(self.input.chars().count());
                         self.input_selected = false;
                     }
                     Click::Command(command) => self.set_input(command),

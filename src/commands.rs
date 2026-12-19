@@ -500,7 +500,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 21] = [
+const CHANGELOG: [(&str, &[&str]); 22] = [
+    ("1.10.4", &["remote works again after its session was deleted"]),
     ("1.10.3", &["Long typing wraps onto more lines, so you see all of it"]),
     ("1.10.2", &["The model list goes from Haiku to Fable"]),
     ("1.10.1", &["github: opens Rusty's open-source code on GitHub (the link is in credits too)"]),

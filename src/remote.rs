@@ -15,8 +15,21 @@ fn id_path() -> PathBuf {
     data_dir().join("remote-id.txt")
 }
 
+/// Is Remote Control on? Asks Claude Code, because the session can be gone (stopped, or its chats
+/// deleted) while Rusty still has its id; then the id is forgotten, so remote starts a new one.
 pub(crate) fn is_on() -> bool {
-    id_path().exists()
+    let Ok(id) = std::fs::read_to_string(id_path()) else { return false };
+    // The list comes first; anything Claude says on its error output comes after it, so read one value.
+    let printed = claude(&["agents", "--json"], &home());
+    let list: serde_json::Value = printed
+        .find('[')
+        .and_then(|start| serde_json::Deserializer::from_str(&printed[start..]).into_iter().next()?.ok())
+        .unwrap_or_default();
+    let running = list.as_array().is_some_and(|sessions| sessions.iter().any(|session| session["id"] == id.trim()));
+    if !running {
+        let _ = std::fs::remove_file(id_path());
+    }
+    running
 }
 
 /// Runs claude with these arguments in `folder`, hidden, and gives back everything it printed.

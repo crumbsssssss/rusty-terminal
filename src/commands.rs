@@ -89,6 +89,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("theme", "NAME", "Change the colours (type theme to see them all)"),
     ("color", "NAME #HEX", "Pick your own colours, the logo too (theme mine)"),
     ("share", "", "Zip your project to send to a friend (without target)"),
+    ("github", "", "Open Rusty's open-source code on GitHub"),
     ("changelog", "", "What is new in each version"),
     ("credits", "", "Who made Rusty Terminal"),
     ("update", "", "Get the newest version of Rusty"),
@@ -252,6 +253,7 @@ pub(crate) const HELP: &[&str] = &[
     "  theme NAME        change the colours (type theme to see them all)",
     "  color NAME #HEX   pick your own colours, the logo too (color shows them all)",
     "  share             zip your project for a friend (without the big target folder)",
+    "  github            open Rusty's open-source code on GitHub",
     "  changelog         what is new in each version",
     "  credits           who made Rusty Terminal",
     "  update            get the newest version of Rusty",
@@ -284,6 +286,7 @@ pub(crate) enum Action {
     Theme(String),
     Color(String), // "", "reset" or "NAME #HEX"
     Share,
+    GitHub,
     Why,
     Guide,
     Changelog,
@@ -343,6 +346,7 @@ pub(crate) fn parse(input: &str) -> Action {
         "theme" => return Action::Theme(arg.to_lowercase()),
         "color" | "colour" | "colors" | "colours" => return Action::Color(arg.to_lowercase()),
         "share" => return Action::Share,
+        "github" | "source" | "sourcecode" => return Action::GitHub,
         "ultracode" | "fastmode" | "fast" => {
             let name = if cmd == "ultracode" { "ultracode" } else { "fast" };
             let on = match arg {
@@ -496,7 +500,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 18] = [
+const CHANGELOG: [(&str, &[&str]); 19] = [
+    ("1.10.1", &["github: opens Rusty's open-source code on GitHub (the link is in credits too)"]),
     ("1.10.0", &["theme mine: pick your own hex colours, the logo too (type color)", "share: zip your project onto the Desktop for a friend"]),
     ("1.9.2", &["Click a file or folder Claude names to open it (VS Code, or File Explorer)", "Click a web link to open it in your browser"]),
     ("1.9.1", &["remote now runs in the background: you stay in Rusty", "remote off stops it"]),
@@ -581,6 +586,7 @@ impl App {
                 self.say(concat!("Rusty Terminal v", env!("CARGO_PKG_VERSION")), ACCENT);
                 self.say("Made by Crumbs, who built everything.", ACCENT);
                 self.say("A terminal for learning Rust, with Claude to help when you get stuck.", ACCENT);
+                self.say("Open source on GitHub: https://github.com/crumbsssssss/rusty-terminal", ACCENT);
             }
             Action::Theme(name) => match crate::ui::THEMES.iter().find(|(theme, _)| *theme == name) {
                 Some((theme, _)) => {
@@ -623,6 +629,14 @@ impl App {
                 }
             }
             Action::Share => self.share(),
+            Action::GitHub => {
+                // Windows' own way to open a link in your usual browser.
+                let link = concat!("https://github.com/", "crumbsssssss/rusty-terminal");
+                match Command::new("rundll32").args(["url.dll,FileProtocolHandler", link]).spawn() {
+                    Ok(_) => self.say(&format!("Opening {link} in your browser… Rusty is open source (MIT licence)."), ACCENT),
+                    Err(e) => self.say(&format!("x Could not open the link: {e}"), ERROR),
+                }
+            }
             Action::NewChat => {
                 let _ = std::fs::remove_file(crate::ask::chat_path());
                 self.say("New chat: Claude forgets what you asked before.", ACCENT);

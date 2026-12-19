@@ -11,6 +11,7 @@ mod runner;
 mod approve;
 mod plan;
 mod question;
+mod remote;
 mod setup;
 mod taskbar;
 mod update;
@@ -216,6 +217,9 @@ impl App {
             self.show_output();
             if let Some(release) = update::take_newer() {
                 self.say(&format!("  ↑ Rusty v{} is out. Type update, or click here, to get it.", release.version), crate::ui::BLUE);
+            }
+            if let Some((text, ok)) = remote::take_news() {
+                self.say(&text, if ok { ACCENT } else { ERROR });
             }
             // Just got Claude Pro, Max or Ultra? A page to celebrate, with what it unlocks.
             if let Some(plan) = plan::take_news() {

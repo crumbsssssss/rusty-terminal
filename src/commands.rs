@@ -56,7 +56,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("quit", "", "Close Rusty Terminal"),
     ("book", "", "Open your Rust Academy book"),
     ("claude", "", "Open Claude Code here (type rust there to come back)"),
-    ("remote", "", "Open Claude Code and carry on from your phone or claude.ai"),
+    ("remote", "on/off", "Use Claude from your phone or claude.ai (Rusty stays open)"),
     ("claudemode", "", "Same as claude"),
     ("rust", "", "Come back to rust mode"),
     ("cd", "FOLDER", "Go into a folder (cd .. goes back up)"),
@@ -245,7 +245,7 @@ pub(crate) const HELP: &[&str] = &[
     "  book              open your Rust Academy book",
     "Claude:",
     "  claude            open Claude Code (type rust there to come back)",
-    "  remote            the same, and carry on from your phone or claude.ai",
+    "  remote  off       use Claude from your phone or claude.ai; remote off stops it",
     "  ask QUESTION      ask Claude; it sees your screen, files and notes, and remembers the chat",
     "  theme NAME        change the colours (type theme to see them all)",
     "  changelog         what is new in each version",
@@ -274,7 +274,7 @@ pub(crate) const HELP: &[&str] = &[
 /// What one line of input asks for.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Action {
-    Remote,
+    Remote(bool), // on or off
     Limits,
     NewChat,
     Theme(String),
@@ -319,7 +319,7 @@ pub(crate) fn parse(input: &str) -> Action {
         "clear" => return Action::Clear,
         "exit" | "quit" => return Action::Exit,
         "claude" | "claudemode" => return Action::Claude,
-        "remote" | "remotecontrol" => return Action::Remote,
+        "remote" | "remotecontrol" => return Action::Remote(arg != "off"),
         "rust" => return Action::Rust,
         "book" => return Action::Book,
         "cd" => return Action::Cd(arg.trim_matches(['"', '\'']).to_string()),
@@ -424,7 +424,7 @@ pub(crate) fn shown(name: &str) -> bool {
 
 impl Action {
     fn needs_claude(&self) -> bool {
-        matches!(self, Action::Claude | Action::Remote | Action::Ask(_) | Action::Model | Action::Effort | Action::Limits | Action::NewChat | Action::Why | Action::Switch(..))
+        matches!(self, Action::Claude | Action::Remote(_) | Action::Ask(_) | Action::Model | Action::Effort | Action::Limits | Action::NewChat | Action::Why | Action::Switch(..))
     }
 }
 
@@ -474,7 +474,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 15] = [
+const CHANGELOG: [(&str, &[&str]); 16] = [
+    ("1.9.1", &["remote now runs in the background: you stay in Rusty", "remote off stops it"]),
     ("1.9.0", &["Claude can make and change files for your project: you approve or deny each change", "remote: carry on with Claude from your phone or claude.ai", "Rusty finds your Claude plan and congratulates you on Pro, Max or Ultra", "Claude's commands are hidden if you don't have Claude Code and a paid plan"]),
     ("1.8.1", &["The question card's title is just \"Claude asks\""]),
     ("1.8.0", &["Claude can ask you back: its question shows as a card like Claude Code's", "Pick with the arrows, a number or a click, or type your own answer"]),
@@ -512,8 +513,14 @@ impl App {
                 .for_each(|line| self.say(&fill_in(line), if line.starts_with("  ") { BLUE } else { TEXT })),
             Action::Clear => self.lines.clear(),
             Action::Rust => self.say("You're already in rust mode.", ACCENT),
-            Action::Claude => self.open_claude(terminal, false)?,
-            Action::Remote => self.open_claude(terminal, true)?,
+            Action::Claude => self.open_claude(terminal)?,
+            Action::Remote(true) if crate::remote::is_on() => self.say("Remote Control is already on. Type remote off to stop it.", ACCENT),
+            Action::Remote(true) => {
+                self.say("Starting Remote Control in the background…", ACCENT);
+                crate::remote::start();
+            }
+            Action::Remote(false) if !crate::remote::is_on() => self.say("Remote Control isn't on.", ACCENT),
+            Action::Remote(false) => crate::remote::stop(),
             // ask uses the saved model and effort; change them with the model and effort commands.
             Action::Ask(question) => self.ask_claude(&question),
             // why: a fixed question about the error on screen (Claude sees the last 100 lines).
@@ -664,8 +671,7 @@ impl App {
         terminal.clear()
     }
 
-    /// Opens Claude Code in this window; with `remote`, also on your phone and claude.ai (Remote Control).
-    fn open_claude(&mut self, terminal: &mut DefaultTerminal, remote: bool) -> io::Result<()> {
+    fn open_claude(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
         // Claude takes over the whole window, so a running program's output would get mixed in.
         if self.busy() {
             return Ok(());
@@ -704,13 +710,9 @@ impl App {
         // Say why when it isn't the current folder: Claude can't remember trusting the home folder.
         let why = if std::env::current_dir().ok() == Some(folder.clone()) { "" } else { " (not home, so Claude remembers you trust it)" };
         println!("Claude mode in {}{why}. All of Claude's commands work here. Type rusty to go back.\n", folder.display());
-        if remote {
-            println!("Remote Control is on: open claude.ai/code or the Claude app on your phone and pick \"Rusty Terminal\".\n");
-        }
         let start = |program: &Path| {
             Command::new(program)
                 .current_dir(&folder)
-                .args(if remote { &["--remote-control", "Rusty Terminal"][..] } else { &[] })
                 .arg("--settings")
                 .arg(&settings)
                 .arg("--append-system-prompt")

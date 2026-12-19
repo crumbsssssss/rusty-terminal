@@ -85,6 +85,11 @@ impl Running {
         }
     }
 
+    /// Closes the program's input, so it knows nothing more is coming.
+    pub(crate) fn close_input(&mut self) {
+        self.stdin = None;
+    }
+
     /// Types one line into the program, as if you typed it in its own terminal.
     pub(crate) fn send_line(&mut self, line: &str) {
         if let Some(stdin) = &mut self.stdin {

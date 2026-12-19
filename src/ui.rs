@@ -279,6 +279,7 @@ pub(crate) enum Click {
     ListRow(usize),   // a command in the suggestion list: fill it in
     PickerRow(usize), // a choice in the model/effort list: pick it
     QuestionRow(usize), // a choice on Claude's question card: send it to Claude
+    ApprovalRow(usize), // Yes / Yes to all / No on Claude's change card
     Input,            // the input line: move the cursor there
     Command(String),  // a command you ran earlier: type it again
     File(String),     // a place in an error, like "src/main.rs:4:20": open it in VS Code
@@ -294,8 +295,9 @@ fn is_problem(text: &str, color: Color) -> bool {
 
 /// Under a finished block of error lines: a clickable "? Ask Claude about this" row.
 fn end_problem(rows: &mut Vec<Line<'static>>, click_rows: &mut Vec<(usize, Click)>, problem: &mut Vec<String>) {
-    if problem.is_empty() {
-        return;
+    if problem.is_empty() || !crate::plan::ready() {
+        problem.clear();
+        return; // no Claude: no "Ask Claude" link
     }
     click_rows.push((rows.len(), Click::AskAbout(problem.join("\n"))));
     // A blue link-like line right under the red ones.
@@ -321,6 +323,8 @@ impl App {
         // The model/effort picker: a title row and one row per choice.
         let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows().len() + 1);
         // Claude's question card: borders, the question, a gap, each choice (and its words), "something else", hints.
+        // Claude's change card: borders, what, where, gap, the change, gap, question, 3 choices, gap, hints.
+        let approval_height = self.approval.as_ref().map_or(0, |a| 12 + a.preview().len());
         let question_height = self.question.as_ref().map_or(0, |q| {
             // 2 borders + question + gap + "something else" + gap + hints = 7, plus the choices.
             7 + q.options.iter().map(|(_, about)| if about.is_empty() { 1 } else { 2 }).sum::<usize>()
@@ -330,7 +334,7 @@ impl App {
         let [header, output, popup, rule_top, input, rule_bottom, mode] = Layout::vertical([
             Length(header_height),
             Min(1),
-            Length((list_height + picker_height + question_height) as u16),
+            Length((list_height + picker_height + question_height + approval_height) as u16),
             Length(1),
             Length(1),
             Length(1),
@@ -541,6 +545,29 @@ impl App {
             frame.render_widget(Paragraph::new(lines).block(block), card);
         }
 
+        // Claude wants to change a file: show the change, and Yes / Yes to all / No.
+        if let Some(approval) = &self.approval {
+            let height = approval_height as u16;
+            let card = Rect { y: popup.y + popup.height - question_height as u16 - height, height, ..popup };
+            let (what, target) = approval.title();
+            let mut lines = vec![Line::from(format!(" {what}")).fg(TEXT).bold(), Line::from(format!(" {target}")).fg(DIM), Line::from("")];
+            lines.extend(approval.preview().into_iter().map(|(text, color)| Line::from(format!("   {text}")).fg(color)));
+            lines.extend([Line::from(""), Line::from(" Do you want to make this change?").fg(TEXT)]);
+            for (i, label) in crate::approve::OPTIONS.iter().enumerate() {
+                let picked = i == approval.selected;
+                self.clickable.push((Rect { y: card.y + 1 + lines.len() as u16, height: 1, ..card }, Click::ApprovalRow(i)));
+                let style = if picked { Style::new().fg(BLUE).bold() } else { Style::new().fg(TEXT) };
+                lines.push(Line::from(vec![Span::from(if picked { " ❯ " } else { "   " }).fg(BLUE), Span::styled(format!("{}. {label}", i + 1), style)]));
+            }
+            lines.extend([Line::from(""), Line::from(" Enter to select · ↑/↓ to navigate · 1-3 to pick · Esc to say no").fg(DIM)]);
+            let block = ratatui::widgets::Block::bordered()
+                .border_type(ratatui::widgets::BorderType::Rounded)
+                .border_style(Style::new().fg(DIM))
+                .title(Span::from(" Claude wants to make a change ").fg(ACCENT).bold());
+            frame.render_widget(ratatui::widgets::Clear, card);
+            frame.render_widget(Paragraph::new(lines).block(block), card);
+        }
+
         // Thin lines above and below the input row, like Claude Code. The top one
         // also says when list rows or output rows are hidden.
         let rule = Line::from("─".repeat(frame.area().width as usize)).fg(Color::DarkGray);
@@ -592,7 +619,9 @@ impl App {
             ))
             .fg(DIM),
         ];
-        if self.question.is_some() {
+        if self.approval.is_some() {
+            spans.push(Span::from("  · Claude wants to make a change").fg(ACCENT));
+        } else if self.question.is_some() {
             spans.push(Span::from("  · Claude is asking you something").fg(ACCENT));
         } else if self.picker.is_some() {
             spans.push(Span::from("  · ↑/↓ choose · Enter confirm · Esc cancel").fg(DIM));
@@ -610,7 +639,9 @@ impl App {
         frame.render_widget(Line::from(spans), mode);
         // On the right, like Claude Code: "● high · Haiku 5.5" (○ low, ◐ medium, ● higher).
         let (effort, model) = self.effort_and_model();
-        frame.render_widget(Line::from(vec![Span::from(effort).fg(TEXT), Span::from(model).fg(DIM)]).right_aligned(), mode);
+        if crate::plan::ready() {
+            frame.render_widget(Line::from(vec![Span::from(effort).fg(TEXT), Span::from(model).fg(DIM)]).right_aligned(), mode);
+        }
 
         // Last, the theme recolours every cell of the finished screen.
         if self.theme != "claude" {
@@ -634,7 +665,7 @@ impl App {
 
     /// What a click at (column, row) on a screen this big lands on, at the bottom right.
     pub(crate) fn clicked(&self, column: u16, row: u16, width: u16, height: u16) -> Option<crate::ask::Pick> {
-        if row + 1 != height || self.picker.is_some() {
+        if row + 1 != height || self.picker.is_some() || !crate::plan::ready() {
             return None;
         }
         let (effort, model) = self.effort_and_model();
@@ -763,9 +794,14 @@ mod tests {
 
     // Draws the app on a 120x34 test screen and saves it as an SVG picture.
     fn save_preview(app: &mut crate::App, name: &str) {
+        save_drawing(name, |frame| app.draw(frame));
+    }
+
+    // Draws anything on a 120x34 test screen and saves it as an SVG picture.
+    fn save_drawing(name: &str, draw: impl FnOnce(&mut Frame)) {
         use ratatui::style::Modifier;
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 34)).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal.draw(draw).unwrap();
         let buffer = terminal.backend().buffer();
         let (w, h) = (9, 18); // pixels per cell
         let mut svg = format!(
@@ -899,5 +935,25 @@ mod tests {
         app.find_question();
         app.say("* Worked for 6.2s · 21040 tokens · $0.0019", Color::DarkGray);
         save_preview(&mut app, "8-question");
+
+        // Claude wants to make a file for your project: the Yes/No card.
+        app.question = None;
+        app.approval = Some(crate::approve::Approval {
+            id: "1".into(),
+            tool: "Write".into(),
+            input: serde_json::json!({"file_path": "C:\\Users\\you\\rust-practice\\guessing-game\\src\\main.rs",
+                "content": "use std::io;\n\nfn main() {\n    println!(\"Guess the number!\");\n    let mut guess = String::new();\n    io::stdin().read_line(&mut guess).expect(\"Failed to read line\");\n    println!(\"You guessed: {guess}\");\n}"}),
+            selected: 0,
+        });
+        app.asking = true;
+        save_preview(&mut app, "9-approve");
+        app.asking = false;
+        app.approval = None;
+
+        // The congratulations page, for each plan.
+        for plan in ["pro", "max", "ultra"] {
+            let (title, lines) = crate::plan::congrats_lines(plan);
+            save_drawing(&format!("10-congrats-{plan}"), |frame| crate::setup::draw_page(frame, 7, &title, &lines));
+        }
     }
 }

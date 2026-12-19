@@ -56,6 +56,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("quit", "", "Close Rusty Terminal"),
     ("book", "", "Open your Rust Academy book"),
     ("claude", "", "Open Claude Code here (type rust there to come back)"),
+    ("remote", "", "Open Claude Code and carry on from your phone or claude.ai"),
     ("claudemode", "", "Same as claude"),
     ("rust", "", "Come back to rust mode"),
     ("cd", "FOLDER", "Go into a folder (cd .. goes back up)"),
@@ -200,6 +201,7 @@ pub(crate) fn closest(word: &str) -> Option<&'static (&'static str, &'static str
     }
     COMMANDS
         .iter()
+        .filter(|(name, _, _)| shown(name))
         .map(|command| (distance(word, command.0), command))
         .filter(|(d, _)| *d <= 2)
         .min_by_key(|(d, _)| *d)
@@ -243,6 +245,7 @@ pub(crate) const HELP: &[&str] = &[
     "  book              open your Rust Academy book",
     "Claude:",
     "  claude            open Claude Code (type rust there to come back)",
+    "  remote            the same, and carry on from your phone or claude.ai",
     "  ask QUESTION      ask Claude; it sees your screen, files and notes, and remembers the chat",
     "  theme NAME        change the colours (type theme to see them all)",
     "  changelog         what is new in each version",
@@ -271,6 +274,7 @@ pub(crate) const HELP: &[&str] = &[
 /// What one line of input asks for.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Action {
+    Remote,
     Limits,
     NewChat,
     Theme(String),
@@ -315,6 +319,7 @@ pub(crate) fn parse(input: &str) -> Action {
         "clear" => return Action::Clear,
         "exit" | "quit" => return Action::Exit,
         "claude" | "claudemode" => return Action::Claude,
+        "remote" | "remotecontrol" => return Action::Remote,
         "rust" => return Action::Rust,
         "book" => return Action::Book,
         "cd" => return Action::Cd(arg.trim_matches(['"', '\'']).to_string()),
@@ -408,6 +413,21 @@ fn append_note(path: &Path, text: &str) -> io::Result<()> {
 
 /// Rusty Terminal's own folder, where the log for Claude and the /rust flag live.
 /// Is Claude Code on this computer? (claude.exe in the usual place or on the PATH.)
+/// Commands that need Claude: hidden from people without Claude Code and a paid plan.
+const CLAUDE_COMMANDS: &[&str] = &["claude", "remote", "askclaude", "ask", "model", "effort", "usage", "why", "newchat", "ultracode", "fastmode"];
+
+/// Should this command be shown? (Claude's only when Claude is ready.)
+pub(crate) fn shown(name: &str) -> bool {
+    let word = name.trim_start_matches('/').split(' ').next().unwrap_or("");
+    crate::plan::ready() || !CLAUDE_COMMANDS.contains(&word)
+}
+
+impl Action {
+    fn needs_claude(&self) -> bool {
+        matches!(self, Action::Claude | Action::Remote | Action::Ask(_) | Action::Model | Action::Effort | Action::Limits | Action::NewChat | Action::Why | Action::Switch(..))
+    }
+}
+
 pub(crate) fn claude_installed() -> bool {
     let usual = home().join(".local").join("bin").join("claude.exe");
     let on_path = std::env::var_os("PATH").is_some_and(|path| {
@@ -454,7 +474,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 14] = [
+const CHANGELOG: [(&str, &[&str]); 15] = [
+    ("1.9.0", &["Claude can make and change files for your project: you approve or deny each change", "remote: carry on with Claude from your phone or claude.ai", "Rusty finds your Claude plan and congratulates you on Pro, Max or Ultra", "Claude's commands are hidden if you don't have Claude Code and a paid plan"]),
     ("1.8.1", &["The question card's title is just \"Claude asks\""]),
     ("1.8.0", &["Claude can ask you back: its question shows as a card like Claude Code's", "Pick with the arrows, a number or a click, or type your own answer"]),
     ("1.7.2", &["update now always means Rusty's updater; type cargo update for newer crates"]),
@@ -478,13 +499,21 @@ pub(crate) fn data_dir() -> PathBuf {
 impl App {
     /// Does one Action. Returns true when the app should quit.
     pub(crate) fn handle(&mut self, action: Action, terminal: &mut DefaultTerminal) -> io::Result<bool> {
+        if !crate::plan::ready() && action.needs_claude() {
+            self.say("That needs Claude Code and a Claude Pro, Max or Ultra plan: https://claude.com/pricing", ACCENT);
+            return Ok(false);
+        }
         match action {
             Action::Exit => return Ok(true),
             // Indented help lines start with command names, which ui.rs shows in blue.
-            Action::Help => HELP.iter().for_each(|line| self.say(&fill_in(line), if line.starts_with("  ") { BLUE } else { TEXT })),
+            Action::Help => HELP
+                .iter()
+                .filter(|line| shown(line.split_whitespace().next().unwrap_or("")))
+                .for_each(|line| self.say(&fill_in(line), if line.starts_with("  ") { BLUE } else { TEXT })),
             Action::Clear => self.lines.clear(),
             Action::Rust => self.say("You're already in rust mode.", ACCENT),
-            Action::Claude => self.open_claude(terminal)?,
+            Action::Claude => self.open_claude(terminal, false)?,
+            Action::Remote => self.open_claude(terminal, true)?,
             // ask uses the saved model and effort; change them with the model and effort commands.
             Action::Ask(question) => self.ask_claude(&question),
             // why: a fixed question about the error on screen (Claude sees the last 100 lines).
@@ -512,12 +541,7 @@ impl App {
                         if crate::update::run(&self.theme, &release, false)? {
                             return Ok(true); // close; main starts the new version
                         }
-                        *terminal = ratatui::init();
-                        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
-                        crate::ui::window_background(&self.theme);
-                        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Rusty"));
-                        self.logo_dirty = true;
-                        terminal.clear()?;
+                        self.come_back(terminal)?;
                         self.say("No update for now. Type update whenever you want it.", ACCENT);
                     }
                 }
@@ -630,7 +654,18 @@ impl App {
 
     /// Claude mode: Claude Code (with all its own commands) takes over this window.
     /// Typing rusty (or /exit) in Claude brings Rusty Terminal back.
-    fn open_claude(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+    /// Back into Rusty's screen after a full-window page (an update, the congratulations).
+    pub(crate) fn come_back(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        *terminal = ratatui::init();
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+        crate::ui::window_background(&self.theme);
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Rusty"));
+        self.logo_dirty = true;
+        terminal.clear()
+    }
+
+    /// Opens Claude Code in this window; with `remote`, also on your phone and claude.ai (Remote Control).
+    fn open_claude(&mut self, terminal: &mut DefaultTerminal, remote: bool) -> io::Result<()> {
         // Claude takes over the whole window, so a running program's output would get mixed in.
         if self.busy() {
             return Ok(());
@@ -669,9 +704,13 @@ impl App {
         // Say why when it isn't the current folder: Claude can't remember trusting the home folder.
         let why = if std::env::current_dir().ok() == Some(folder.clone()) { "" } else { " (not home, so Claude remembers you trust it)" };
         println!("Claude mode in {}{why}. All of Claude's commands work here. Type rusty to go back.\n", folder.display());
+        if remote {
+            println!("Remote Control is on: open claude.ai/code or the Claude app on your phone and pick \"Rusty Terminal\".\n");
+        }
         let start = |program: &Path| {
             Command::new(program)
                 .current_dir(&folder)
+                .args(if remote { &["--remote-control", "Rusty Terminal"][..] } else { &[] })
                 .arg("--settings")
                 .arg(&settings)
                 .arg("--append-system-prompt")

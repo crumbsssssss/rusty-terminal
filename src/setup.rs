@@ -135,8 +135,19 @@ fn check(ok: bool, name: &str, detail: &str) -> Line<'static> {
     ])
 }
 
+/// A page's text: the title and version right of the logo (`columns` wide), then `lines`.
+pub(crate) fn draw_page(frame: &mut ratatui::Frame, columns: u16, title: &str, lines: &[Line<'static>]) {
+    let area = frame.area();
+    let head = vec![
+        Line::from(vec![Span::from(title.to_string()).fg(TEXT).bold(), Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM)]),
+        Line::from("A terminal made for learning Rust.").fg(DIM),
+    ];
+    frame.render_widget(Paragraph::new(head), Rect { x: columns, y: 1, width: area.width.saturating_sub(columns), height: 2 });
+    frame.render_widget(Paragraph::new(lines.to_vec()), Rect { y: 4, height: area.height.saturating_sub(4), ..area });
+}
+
 /// Shows a page: the logo and a title in the corner, then `lines`. Returns the key that closed it.
-fn page(theme: &str, title: &str, lines: &[Line<'static>], keys: &[KeyCode]) -> io::Result<KeyCode> {
+pub(crate) fn page(theme: &str, title: &str, lines: &[Line<'static>], keys: &[KeyCode]) -> io::Result<KeyCode> {
     let mut terminal = ratatui::init();
     let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
     let size = 3 * height as usize;
@@ -144,15 +155,7 @@ fn page(theme: &str, title: &str, lines: &[Line<'static>], keys: &[KeyCode]) -> 
     let picture = crate::logo::sixel(theme, size);
     let mut drawn = false;
     let key = loop {
-        terminal.draw(|frame| {
-            let area = frame.area();
-            let head = vec![
-                Line::from(vec![Span::from(title.to_string()).fg(TEXT).bold(), Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM)]),
-                Line::from("A terminal made for learning Rust.").fg(DIM),
-            ];
-            frame.render_widget(Paragraph::new(head), Rect { x: columns, y: 1, width: area.width.saturating_sub(columns), height: 2 });
-            frame.render_widget(Paragraph::new(lines.to_vec()), Rect { y: 4, height: area.height.saturating_sub(4), ..area });
-        })?;
+        terminal.draw(|frame| draw_page(frame, columns, title, lines))?;
         if !drawn {
             let mut out = io::stdout();
             ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::MoveTo(0, 0))?;

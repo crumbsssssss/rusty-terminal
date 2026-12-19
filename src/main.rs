@@ -8,6 +8,8 @@ mod ask;
 mod commands;
 mod logo;
 mod runner;
+mod approve;
+mod plan;
 mod question;
 mod setup;
 mod taskbar;
@@ -56,6 +58,8 @@ struct App {
     rust_version: String,
     picker: Option<Picker>, // the model/effort picker, while it is open
     question: Option<question::Question>, // Claude's question card, while it is open
+    approval: Option<approve::Approval>, // Claude wants to change a file: the Yes/No card
+    allow_changes: bool, // "Yes, and allow all changes" was picked for this answer
     model: usize,           // which of ask::MODELS ask uses
     effort: usize,          // which of ask::EFFORTS ask uses
     tokens: TokenCount,     // tokens Claude wrote for the current question
@@ -102,6 +106,8 @@ impl App {
             rust_version,
             picker: None,
             question: None,
+            approval: None,
+            allow_changes: false,
             model,
             effort,
             tokens: TokenCount::default(),
@@ -140,10 +146,10 @@ impl App {
 
     /// The commands to suggest above the input (none while a program runs).
     fn suggestions(&self) -> Vec<&'static (&'static str, &'static str, &'static str)> {
-        if self.running.is_some() || self.picker.is_some() || self.question.is_some() {
+        if self.running.is_some() || self.picker.is_some() || self.question.is_some() || self.approval.is_some() {
             Vec::new()
         } else if self.show_all && self.input.is_empty() {
-            COMMANDS.iter().collect()
+            COMMANDS.iter().filter(|(name, _, _)| commands::shown(name)).collect()
         } else {
             let list = completions(&self.input);
             // Nothing starts with the typed word? Offer a close spelling ("did you mean").
@@ -211,6 +217,13 @@ impl App {
             if let Some(release) = update::take_newer() {
                 self.say(&format!("  ↑ Rusty v{} is out. Type update, or click here, to get it.", release.version), crate::ui::BLUE);
             }
+            // Just got Claude Pro, Max or Ultra? A page to celebrate, with what it unlocks.
+            if let Some(plan) = plan::take_news() {
+                let _ = execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+                ratatui::restore();
+                plan::congratulate(&self.theme, &plan)?;
+                self.come_back(terminal)?;
+            }
             if let Some(line) = self.run_next.take()
                 && self.handle(parse(&line), terminal)?
             {
@@ -246,6 +259,11 @@ impl App {
                 continue; // Windows also sends key releases; ignore them
             }
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            // Claude's Yes/No card for a change takes every key while it is open (Ctrl+C says no).
+            if self.approval.is_some() {
+                self.approval_key(if ctrl && key.code == KeyCode::Char('c') { KeyCode::Esc } else { key.code });
+                continue;
+            }
             // Claude's question card takes every key while it is open (Ctrl+C closes it, like Esc).
             if self.question.is_some() {
                 self.question_key(if ctrl && key.code == KeyCode::Char('c') { KeyCode::Esc } else { key.code });
@@ -489,6 +507,11 @@ impl App {
                             self.set_input(if args.is_empty() { name.to_string() } else { format!("{name} ") });
                         }
                     }
+                    Click::ApprovalRow(i) => {
+                        if let Some(approval) = self.approval.take() {
+                            self.answer_approval(approval, i);
+                        }
+                    }
                     Click::QuestionRow(i) => {
                         if let Some(mut question) = self.question.take() {
                             question.selected = i;
@@ -610,7 +633,7 @@ fn completions(input: &str) -> Vec<&'static (&'static str, &'static str, &'stati
     if typed.is_empty() {
         return Vec::new();
     }
-    COMMANDS.iter().filter(|(name, _, _)| name.starts_with(typed)).collect()
+    COMMANDS.iter().filter(|(name, _, _)| name.starts_with(typed) && commands::shown(name)).collect()
 }
 
 fn main() -> io::Result<()> {
@@ -647,6 +670,7 @@ fn main() -> io::Result<()> {
     }
     app.fit_logo();
     update::check_in_background(); // is there a newer Rusty? (says so when the answer comes)
+    plan::check_in_background(); // Claude Code and a Pro, Max or Ultra plan? (shows the Claude features)
     taskbar::apply(&commands::data_dir().join("icons").join(format!("{}.ico", app.theme))); // own taskbar button
     let result = app.run(&mut terminal);
     taskbar::restore();
@@ -724,7 +748,7 @@ mod tests {
         let names = |input| completions(input).iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
         assert_eq!(names("cla"), ["claude", "claudemode"]);
         assert_eq!(names("/cla"), ["claude", "claudemode"]); // a "/" is ignored
-        assert_eq!(names("re"), ["release", "remove"]);
+        assert_eq!(names("re"), ["remote", "release", "remove"]);
         assert_eq!(names("no"), ["notes", "note"]);
         // More than one word: the whole text is matched.
         assert_eq!(names("cargo b"), ["cargo build", "cargo build --release", "cargo bench"]);

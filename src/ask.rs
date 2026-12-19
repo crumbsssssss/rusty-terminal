@@ -33,7 +33,8 @@ pub(crate) const EFFORTS: [(&str, &str); 5] = [
 
 /// The first words Claude gets with every question.
 const INSTRUCTION: &str = "You help a Rust beginner inside their Rust terminal. Look at the screen and their files, \
-     point out the issues simply, and help them fix them step by step without writing whole programs for them unless asked.";
+     point out the issues simply, and help them fix them step by step without writing whole programs for them unless asked. \
+     If they ask you to make or change a project, you may create and edit files: they approve each change.";
 
 /// Where the chosen model and effort are saved, e.g. C:\Users\you\.rusty-terminal\settings.txt.
 pub(crate) fn settings_path() -> PathBuf {
@@ -291,8 +292,10 @@ impl App {
             let mut claude = Command::new(program);
             // stream-json: one JSON line per event, so the answer and token count arrive live.
             claude.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+            // Questions go in as JSON too, so Claude can ask Rusty before it changes a file.
+            claude.args(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"]);
             claude.args(["--model", MODELS[self.model].1, "--effort", EFFORTS[self.effort].0]);
-            // Read-only tools: Claude can look at the project's files but not change them.
+            // Reading is always allowed; anything else (making or changing a file) asks you first.
             claude.args(["--allowedTools", "Read", "Glob", "Grep"]);
             // Carry on the last chat, so "and why?" makes sense to Claude.
             if let Ok(id) = std::fs::read_to_string(chat_path()) {
@@ -308,7 +311,11 @@ impl App {
         let local = home().join(".local").join("bin").join("claude.exe");
         match start("claude".as_ref()).or_else(|e| if local.exists() { start(&local) } else { Err(e) }) {
             Ok(mut running) => {
-                running.send_all(prompt);
+                // Say hello (so Claude asks before changes), then the question, as JSON lines.
+                running.send_line(r#"{"type":"control_request","request_id":"hello","request":{"subtype":"initialize"}}"#);
+                let message = serde_json::json!({"type": "user", "message": {"role": "user", "content": prompt}});
+                running.send_line(&message.to_string());
+                self.allow_changes = false;
                 self.running = Some(running);
                 self.asking = true; // ui.rs shows the "* Thinking…" line until Claude is done
                 self.answer_open = false;
@@ -325,6 +332,23 @@ impl App {
 
     /// Handles one line of Claude's stream-json output.
     pub(crate) fn stream(&mut self, line: &str) {
+        let json: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+        // Claude wants to make or change a file: ask you first (approve.rs).
+        if json["type"] == "control_request" && json["request"]["subtype"] == "can_use_tool" {
+            let request = &json["request"];
+            return self.ask_permission(crate::approve::Approval {
+                id: json["request_id"].as_str().unwrap_or("").into(),
+                tool: request["tool_name"].as_str().unwrap_or("").into(),
+                input: request["input"].clone(),
+                selected: 0,
+            });
+        }
+        // The answer is done: close Claude's input so it ends.
+        if json["type"] == "result"
+            && let Some(running) = &mut self.running
+        {
+            running.close_input();
+        }
         match read_stream(line) {
             Stream::Text(text) => {
                 self.tokens.text(&text);

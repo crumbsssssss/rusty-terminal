@@ -536,7 +536,7 @@ impl App {
             let block = ratatui::widgets::Block::bordered()
                 .border_type(ratatui::widgets::BorderType::Rounded)
                 .border_style(Style::new().fg(DIM))
-                .title(Span::from(" ❓ Claude asks ").fg(ACCENT).bold());
+                .title(Span::from(" Claude asks ").fg(ACCENT).bold());
             frame.render_widget(ratatui::widgets::Clear, card);
             frame.render_widget(Paragraph::new(lines).block(block), card);
         }

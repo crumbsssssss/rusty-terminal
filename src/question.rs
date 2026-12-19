@@ -93,7 +93,7 @@ impl App {
                 self.ask_claude(&format!("I pick: {label}"));
             }
             None => {
-                self.say(&format!("❓ {}", question.text), BLUE);
+                self.say(&question.text, BLUE);
                 self.set_input("ask ".into()); // your own answer goes to Claude like any ask
             }
         }

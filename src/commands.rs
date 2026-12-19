@@ -454,7 +454,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 13] = [
+const CHANGELOG: [(&str, &[&str]); 14] = [
+    ("1.8.1", &["The question card's title is just \"Claude asks\""]),
     ("1.8.0", &["Claude can ask you back: its question shows as a card like Claude Code's", "Pick with the arrows, a number or a click, or type your own answer"]),
     ("1.7.2", &["update now always means Rusty's updater; type cargo update for newer crates"]),
     ("1.7.1", &["Rusty is on GitHub under the MIT license", "No more folders that only work on Crumbs' computer"]),

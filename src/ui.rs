@@ -16,6 +16,7 @@ pub const ACCENT: Color = Color::Rgb(215, 119, 87); // Claude's salmon: notices 
 pub const BLUE: Color = Color::Rgb(177, 185, 249); // highlighted words, like command names
 pub const TEXT: Color = Color::Rgb(220, 220, 220); // normal text
 pub const ERROR: Color = Color::Rgb(255, 107, 107); // errors: red bar and red text
+pub const WARNING: Color = Color::Rgb(255, 150, 70); // the compiler's warnings: orange
 const GREY: Color = Color::Rgb(85, 85, 85); // a model your plan can't use
 const DIM: Color = Color::Rgb(136, 136, 136); // paths, hints, descriptions, "└"
 const COMMAND_BG: Color = Color::Rgb(55, 55, 55); // the gray band behind commands the user ran
@@ -126,7 +127,7 @@ pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
         ("light", COMMAND_BG) => rgb(222, 222, 218),
         ("light", ERROR) | ("light", Color::LightRed) => rgb(196, 40, 40),
         ("light", CODE) => rgb(50, 90, 170),
-        ("light", Color::Yellow) => rgb(160, 110, 0),
+        ("light", WARNING) => rgb(190, 90, 0),
         _ => color,
     }
 }
@@ -265,7 +266,7 @@ fn output_style(text: &str, color: Color, in_warning: bool) -> (Style, (usize, S
         return (Style::new().fg(Color::LightRed).bold(), (0, Style::new()));
     }
     if line.starts_with("warning") {
-        return (Style::new().fg(Color::Yellow).bold(), (0, Style::new()));
+        return (Style::new().fg(WARNING).bold(), (0, Style::new()));
     }
     if line.starts_with("-->") || line.starts_with("help:") || line.starts_with("= help") {
         return plain(BLUE);
@@ -278,7 +279,7 @@ fn output_style(text: &str, color: Color, in_warning: bool) -> (Style, (usize, S
         Some((gutter, rest)) if gutter.chars().all(|c| c.is_ascii_digit() || c == ' ') => {
             let gutter = (gutter.chars().count() + 1, Style::new().fg(DIM));
             let rest = rest.trim_start();
-            let marker = if in_warning { Color::Yellow } else { Color::LightRed };
+            let marker = if in_warning { WARNING } else { Color::LightRed };
             let fg = if rest.starts_with('^') { marker } else if rest.starts_with('-') { BLUE } else { TEXT };
             (Style::new().fg(fg), gutter)
         }
@@ -752,10 +753,10 @@ impl App {
         } else if self.picker.is_some() {
             spans.push(Span::from("  · ↑/↓ choose · Enter confirm · Esc cancel").fg(DIM));
         } else if self.asking {
-            spans.push(Span::from("  ● asking Claude…").fg(Color::Yellow).bold());
+            spans.push(Span::from("  ● asking Claude…").fg(ACCENT).bold());
             spans.push(Span::from(" (Esc to stop)").fg(DIM));
         } else if self.running.is_some() {
-            spans.push(Span::from("  ● running…").fg(Color::Yellow).bold());
+            spans.push(Span::from("  ● running…").fg(ACCENT).bold());
             spans.push(Span::from(" (type to send input · Ctrl+C to stop)").fg(DIM));
         } else if !list.is_empty() {
             spans.push(Span::from("  · ↑/↓ pick · Tab/Enter fill in · Esc close").fg(DIM));
@@ -837,10 +838,10 @@ mod tests {
     fn colours_compiler_output_like_rustc() {
         let fg = |text, warning| output_style(text, Color::DarkGray, warning).0.fg;
         assert_eq!(fg("error[E0382]: borrow of moved value: `a`", false), Some(Color::LightRed));
-        assert_eq!(fg("warning: unused variable", false), Some(Color::Yellow));
+        assert_eq!(fg("warning: unused variable", false), Some(WARNING));
         assert_eq!(fg(" --> src/main.rs:4:20", false), Some(BLUE));
         assert_eq!(fg("  |     ^ value used here after move", false), Some(Color::LightRed));
-        assert_eq!(fg("  |     ^ unused", true), Some(Color::Yellow));
+        assert_eq!(fg("  |     ^ unused", true), Some(WARNING));
         assert_eq!(fg("  |         - value moved here", false), Some(BLUE));
         assert_eq!(fg("  = note: move occurs because `a` has type `String`", false), Some(DIM));
         assert_eq!(output_style("4 |     let b = a;", Color::DarkGray, false).1.0, 3); // the "4 |" gutter
@@ -927,7 +928,6 @@ mod tests {
         match color {
             Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
             Color::LightRed => "#f14c4c".into(),
-            Color::Yellow => "#e5c07b".into(),
             Color::White => "#ffffff".into(),
             Color::Gray => "#cccccc".into(),
             Color::DarkGray => "#666666".into(),
@@ -1033,7 +1033,7 @@ mod tests {
         let mut problems = crate::runner::Problems::default();
         for (line, color) in [
             ("   Compiling hello v0.1.0 (C:\\Users\\you\\hello)", Color::DarkGray),
-            ("warning: unused variable: `x`", Color::Yellow),
+            ("warning: unused variable: `x`", WARNING),
             (" --> src/main.rs:2:9", Color::DarkGray),
             ("  |", Color::DarkGray),
             ("2 |     let x = 5;", Color::DarkGray),
@@ -1081,6 +1081,8 @@ mod tests {
         app.say("* Ran for 0.3s", Color::DarkGray);
         app.say("x 'cargos' isn't a command.", ERROR);
         app.say("Did you mean cargo?", ERROR);
+        app.say("> ask", Color::White);
+        app.say("This command needs more. Usage: ask QUESTION   e.g. ask what does &mut mean?", ERROR);
         save_preview(&mut app, "6-error");
 
         // ask: first the model picker.

@@ -353,7 +353,7 @@ impl App {
                     // Ctrl+C stops the running program; with nothing running it quits the app.
                     Some(running) => {
                         running.stop();
-                        self.say("(stopped)", Color::Yellow);
+                        self.say("(stopped)", Color::LightRed);
                     }
                     None => return Ok(()),
                 },
@@ -362,7 +362,7 @@ impl App {
                     if let Some(running) = &mut self.running {
                         running.stop();
                     }
-                    self.say("(interrupted)", Color::Yellow);
+                    self.say("(interrupted)", Color::LightRed);
                 }
                 KeyCode::Esc => self.set_input(String::new()),
                 // Shift+Tab switches between rust mode and claude mode.
@@ -395,7 +395,7 @@ impl App {
                     // While a program runs, what you type is its input (e.g. a guess in the guessing game).
                     if let Some(running) = &mut self.running {
                         if line.starts_with('/') {
-                            self.say("A program is still running. Wait for it, or press Ctrl+C to stop it.", Color::Yellow);
+                            self.say("A program is still running. Wait for it, or press Ctrl+C to stop it.", Color::LightRed);
                         } else {
                             running.send_line(&line);
                             self.say(&line, Color::Gray);
@@ -564,7 +564,7 @@ impl App {
                     Click::Command(command) => self.set_input(command),
                     Click::Update => self.run_next = Some("update".into()),
                     Click::AskAbout(_) if self.running.is_some() => {
-                        self.say("Wait for the running command to finish (or Ctrl+C), then click again.", Color::Yellow)
+                        self.say("Wait for the running command to finish (or Ctrl+C), then click again.", Color::LightRed)
                     }
                     Click::AskAbout(error) => {
                         self.say("> ask about this error", Color::White);

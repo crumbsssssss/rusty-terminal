@@ -63,7 +63,7 @@ fn stderr_color(line: &str) -> Color {
     if line.starts_with("error") {
         Color::LightRed
     } else if line.starts_with("warning") {
-        Color::Yellow
+        crate::ui::WARNING
     } else {
         Color::DarkGray
     }
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn colours_stderr() {
         assert_eq!(stderr_color("error[E0382]: borrow of moved value"), Color::LightRed);
-        assert_eq!(stderr_color("warning: unused variable"), Color::Yellow);
+        assert_eq!(stderr_color("warning: unused variable"), crate::ui::WARNING);
         assert_eq!(stderr_color("   Compiling hello v0.1.0"), Color::DarkGray);
     }
 

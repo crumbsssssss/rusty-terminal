@@ -505,7 +505,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 29] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 30] = [
+    ("2.0.3", &["No more yellow: messages about mistakes are red, warnings are orange"]),
     ("2.0.2", &["Other models has a way back: Newest models"]),
     ("2.0.1", &["The message for a locked model is red, shorter, and shown once"]),
     ("2.0.0", &["Rusty Terminal is now called Velora Terminal, with a new V logo", "logo: use any picture as the logo", "The update window can show the whole changelog", "Click rust mode or claude mode to switch", "Fable models are grey and locked on Claude Pro (they need Max or Ultra)"]),
@@ -686,7 +687,7 @@ impl App {
                 }
             }
             Action::Shell(cmd) => self.shell(&cmd),
-            Action::Usage(usage) => self.say(&format!("This command needs more. Usage: {usage}"), Color::Yellow),
+            Action::Usage(usage) => self.say(&format!("This command needs more. Usage: {usage}"), ERROR),
             Action::Unknown(cmd) => {
                 let word = cmd.trim_start_matches('/');
                 match closest(word) {
@@ -716,7 +717,7 @@ impl App {
     /// Only one program at a time, so it is clear where typed lines and output belong.
     pub(crate) fn busy(&mut self) -> bool {
         if self.running.is_some() {
-            self.say("A program is still running. Wait for it, or press Ctrl+C to stop it.", Color::Yellow);
+            self.say("A program is still running. Wait for it, or press Ctrl+C to stop it.", Color::LightRed);
         }
         self.running.is_some()
     }

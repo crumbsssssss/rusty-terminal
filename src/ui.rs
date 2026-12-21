@@ -16,7 +16,6 @@ pub const ACCENT: Color = Color::Rgb(215, 119, 87); // Claude's salmon: notices 
 pub const BLUE: Color = Color::Rgb(177, 185, 249); // highlighted words, like command names
 pub const TEXT: Color = Color::Rgb(220, 220, 220); // normal text
 pub const ERROR: Color = Color::Rgb(255, 107, 107); // errors: red bar and red text
-pub const WARNING: Color = Color::Rgb(255, 150, 70); // the compiler's warnings: orange
 const GREY: Color = Color::Rgb(85, 85, 85); // a model your plan can't use
 const DIM: Color = Color::Rgb(136, 136, 136); // paths, hints, descriptions, "└"
 const COMMAND_BG: Color = Color::Rgb(55, 55, 55); // the gray band behind commands the user ran
@@ -127,7 +126,6 @@ pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
         ("light", COMMAND_BG) => rgb(222, 222, 218),
         ("light", ERROR) | ("light", Color::LightRed) => rgb(196, 40, 40),
         ("light", CODE) => rgb(50, 90, 170),
-        ("light", WARNING) => rgb(190, 90, 0),
         _ => color,
     }
 }
@@ -255,18 +253,14 @@ fn name_length(text: &str) -> usize {
 // How one output line should look, coloured like rustc colours its messages, judged by
 // how the line starts. Returns the text style and a "head" (length and style) for the
 // start of the line: a "4 |" gutter, or a command name in help.
-// `in_warning` says the last problem was a warning, so its "^^^" markers turn yellow, not red.
-fn output_style(text: &str, color: Color, in_warning: bool) -> (Style, (usize, Style)) {
+fn output_style(text: &str, color: Color) -> (Style, (usize, Style)) {
     let plain = |c: Color| (Style::new().fg(c), (0, Style::new()));
     let line = text.trim_start();
     if color == BLUE {
         return (Style::new().fg(TEXT), (name_length(text), Style::new().fg(BLUE)));
     }
-    if line.starts_with("error") {
+    if line.starts_with("error") || line.starts_with("warning") {
         return (Style::new().fg(Color::LightRed).bold(), (0, Style::new()));
-    }
-    if line.starts_with("warning") {
-        return (Style::new().fg(WARNING).bold(), (0, Style::new()));
     }
     if line.starts_with("-->") || line.starts_with("help:") || line.starts_with("= help") {
         return plain(BLUE);
@@ -279,14 +273,13 @@ fn output_style(text: &str, color: Color, in_warning: bool) -> (Style, (usize, S
         Some((gutter, rest)) if gutter.chars().all(|c| c.is_ascii_digit() || c == ' ') => {
             let gutter = (gutter.chars().count() + 1, Style::new().fg(DIM));
             let rest = rest.trim_start();
-            let marker = if in_warning { WARNING } else { Color::LightRed };
-            let fg = if rest.starts_with('^') { marker } else if rest.starts_with('-') { BLUE } else { TEXT };
+            let fg = if rest.starts_with('^') { Color::LightRed } else if rest.starts_with('-') { BLUE } else { TEXT };
             (Style::new().fg(fg), gutter)
         }
         _ => plain(match color {
             Color::DarkGray => DIM,
             Color::Reset | Color::Gray | Color::White => TEXT,
-            other => other, // errors stay red, warnings yellow
+            other => other, // errors stay red
         }),
     }
 }
@@ -467,7 +460,6 @@ impl App {
         let width = output.width as usize;
         let mut rows: Vec<Line<'static>> = Vec::new();
         let mut first_output = false; // the next output line is the first one after a command
-        let mut in_warning = false; // the last compiler problem was a warning
         let mut in_code = false; // inside a ``` code block of Claude's answer
         let mut click_rows = Vec::new(); // (row, what a click does): commands you ran, places in errors
         let mut problem = Vec::new(); // the error lines of the block being drawn
@@ -517,14 +509,10 @@ impl App {
                 push_wrapped(&mut rows, text, width, Span::from("▎ ").fg(ACCENT), "  ", Style::new().fg(TEXT), (0, Style::new()));
             } else {
                 let lead = if first_output { "  └ " } else { "    " };
-                let start = text.trim_start();
-                if start.starts_with("warning") || start.starts_with("error") {
-                    in_warning = start.starts_with("warning");
-                }
                 if let Some((_, click)) = click_in(text) {
                     click_rows.push((rows.len(), click));
                 }
-                let (style, head) = output_style(text, *color, in_warning);
+                let (style, head) = output_style(text, *color);
                 push_wrapped(&mut rows, text, width, Span::from(lead).fg(DIM), "    ", style, head);
                 first_output = false;
             }
@@ -836,17 +824,16 @@ mod tests {
 
     #[test]
     fn colours_compiler_output_like_rustc() {
-        let fg = |text, warning| output_style(text, Color::DarkGray, warning).0.fg;
-        assert_eq!(fg("error[E0382]: borrow of moved value: `a`", false), Some(Color::LightRed));
-        assert_eq!(fg("warning: unused variable", false), Some(WARNING));
-        assert_eq!(fg(" --> src/main.rs:4:20", false), Some(BLUE));
-        assert_eq!(fg("  |     ^ value used here after move", false), Some(Color::LightRed));
-        assert_eq!(fg("  |     ^ unused", true), Some(WARNING));
-        assert_eq!(fg("  |         - value moved here", false), Some(BLUE));
-        assert_eq!(fg("  = note: move occurs because `a` has type `String`", false), Some(DIM));
-        assert_eq!(output_style("4 |     let b = a;", Color::DarkGray, false).1.0, 3); // the "4 |" gutter
-        assert_eq!(fg("   Compiling hello v0.1.0", false), Some(DIM));
-        assert_eq!(fg("a | b", false), Some(DIM)); // a "|" in normal text is no gutter
+        let fg = |text| output_style(text, Color::DarkGray).0.fg;
+        assert_eq!(fg("error[E0382]: borrow of moved value: `a`"), Some(Color::LightRed));
+        assert_eq!(fg("warning: unused variable"), Some(Color::LightRed));
+        assert_eq!(fg(" --> src/main.rs:4:20"), Some(BLUE));
+        assert_eq!(fg("  |     ^ value used here after move"), Some(Color::LightRed));
+        assert_eq!(fg("  |         - value moved here"), Some(BLUE));
+        assert_eq!(fg("  = note: move occurs because `a` has type `String`"), Some(DIM));
+        assert_eq!(output_style("4 |     let b = a;", Color::DarkGray).1.0, 3); // the "4 |" gutter
+        assert_eq!(fg("   Compiling hello v0.1.0"), Some(DIM));
+        assert_eq!(fg("a | b"), Some(DIM)); // a "|" in normal text is no gutter
     }
 
     #[test]
@@ -1033,7 +1020,7 @@ mod tests {
         let mut problems = crate::runner::Problems::default();
         for (line, color) in [
             ("   Compiling hello v0.1.0 (C:\\Users\\you\\hello)", Color::DarkGray),
-            ("warning: unused variable: `x`", WARNING),
+            ("warning: unused variable: `x`", Color::LightRed),
             (" --> src/main.rs:2:9", Color::DarkGray),
             ("  |", Color::DarkGray),
             ("2 |     let x = 5;", Color::DarkGray),

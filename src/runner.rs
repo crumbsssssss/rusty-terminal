@@ -60,10 +60,8 @@ fn read_lines(pipe: impl Read + Send + 'static, is_stderr: bool, sender: Sender<
 /// cargo writes progress ("Compiling...") to stderr, so only colour real problems.
 fn stderr_color(line: &str) -> Color {
     let line = line.trim_start();
-    if line.starts_with("error") {
+    if line.starts_with("error") || line.starts_with("warning") {
         Color::LightRed
-    } else if line.starts_with("warning") {
-        crate::ui::WARNING
     } else {
         Color::DarkGray
     }
@@ -251,7 +249,7 @@ mod tests {
     #[test]
     fn colours_stderr() {
         assert_eq!(stderr_color("error[E0382]: borrow of moved value"), Color::LightRed);
-        assert_eq!(stderr_color("warning: unused variable"), crate::ui::WARNING);
+        assert_eq!(stderr_color("warning: unused variable"), Color::LightRed);
         assert_eq!(stderr_color("   Compiling hello v0.1.0"), Color::DarkGray);
     }
 

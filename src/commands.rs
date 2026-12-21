@@ -505,7 +505,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 27] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 28] = [
+    ("2.0.1", &["The message for a locked model is red, shorter, and shown once"]),
     ("2.0.0", &["Rusty Terminal is now called Velora Terminal, with a new V logo", "logo: use any picture as the logo", "The update window can show the whole changelog", "Click rust mode or claude mode to switch", "Fable models are grey and locked on Claude Pro (they need Max or Ultra)"]),
     ("1.11.3", &["Other apps (like Chrome) no longer end up under Velora's taskbar icon", "The taskbar shows your own logo colours with theme mine"]),
     ("1.11.2", &["rust mode and claude mode have their own colours", "The top shows the tokens and money used since you opened Velora", "An answer's price no longer includes the older questions in the chat"]),

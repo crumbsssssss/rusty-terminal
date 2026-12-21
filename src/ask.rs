@@ -319,7 +319,11 @@ impl App {
     }
 
     fn say_locked(&mut self, model: &str) {
-        self.say(&format!("x {model} is locked: you have Claude Pro. Get Claude Max or Claude Ultra to use it."), Color::Yellow);
+        let message = format!("x {model} needs Claude Max or Ultra");
+        // Trying again doesn't fill the screen with the same line.
+        if self.lines.last().is_none_or(|(line, _)| *line != message) {
+            self.say(&message, Color::LightRed); // not ERROR: that adds "Ask Claude about this"
+        }
     }
 
     /// Runs `claude -p` in the background, in the project folder; its answer streams into the output.
@@ -550,7 +554,9 @@ mod tests {
         crate::plan::use_plan("pro");
         app.picker_key(KeyCode::Enter);
         assert!(app.picker.is_some() && app.model == 0); // still choosing, nothing picked
-        assert!(app.lines.last().unwrap().0.contains("Get Claude Max or Claude Ultra"));
+        let said = app.lines.len();
+        app.picker_key(KeyCode::Enter);
+        assert_eq!((app.lines.last().unwrap().0.as_str(), app.lines.len()), ("x Fable 5.2 needs Claude Max or Ultra", said)); // said once
         crate::plan::use_plan("max");
         app.picker_key(KeyCode::Enter); // goes on to the effort
         assert_eq!(app.model, fable);

@@ -1,4 +1,4 @@
-//! Velora's logo, ">_" on a rounded tile in the theme's colours (or your own picture, with
+//! Velora's logo, ">_" on a rounded tile (or your own picture, with
 //! "logo FILE"): as a small picture at the top of the screen (a "sixel" image) and as the
 //! Windows icon of the shortcuts.
 
@@ -7,32 +7,13 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-use ratatui::style::Color;
-
 /// Velora's own colours: a brown tile with a cream ">_".
 pub(crate) const BROWN: [u8; 3] = [59, 36, 22];
 pub(crate) const CREAM: [u8; 3] = [245, 230, 200];
 
-/// The logo's colours for a theme: (tile top-left, tile bottom-right, the ">_").
-fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
-    match theme {
-        "claude" => return (BROWN, BROWN, CREAM), // the default theme has the default logo
-        "mine" => {
-            let (tile, mark) = crate::mytheme::logo();
-            return (tile, tile, mark); // exactly the colours you picked
-        }
-        _ => {}
-    }
-    let accent = match crate::ui::themed(theme, crate::ui::ACCENT, false) {
-        Color::Rgb(r, g, b) => [r, g, b],
-        _ => [215, 119, 87],
-    };
-    let light = accent.map(|c| c + (255 - c) / 4);
-    let dark = accent.map(|c| (c as u16 * 72 / 100) as u8);
-    // A bright tile (gold, neon, white...) gets a dark mark; the others a white one.
-    let brightness = 0.3 * accent[0] as f32 + 0.59 * accent[1] as f32 + 0.11 * accent[2] as f32;
-    let mark = if brightness > 150.0 { [28, 28, 28] } else { [255, 255, 255] };
-    (light, dark, mark)
+/// The logo's colours: (the tile, the ">_"). The same in every theme; only "mine" has the ones you picked.
+fn colours(theme: &str) -> ([u8; 3], [u8; 3]) {
+    if theme == "mine" { crate::mytheme::logo() } else { (BROWN, CREAM) }
 }
 
 /// The shapes, on a 512 x 512 grid: a rounded square tile, and the ">_": Velora's V
@@ -144,7 +125,7 @@ pub(crate) fn pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
     if let Some(picture) = own() {
         return resize(&picture, size);
     }
-    let (light, dark, mark) = colours(theme);
+    let (tile, mark) = colours(theme);
     const SAMPLES: usize = 4; // 4 x 4 looks per pixel, for smooth edges
     let mut out = Vec::with_capacity(size * size);
     for y in 0..size {
@@ -160,7 +141,6 @@ pub(crate) fn pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
                     }
                 }
             }
-            let tile = mix(light, dark, (x + y) as f32 / (2 * size) as f32);
             let [r, g, b] = mix(tile, mark, marked as f32 / inside.max(1) as f32);
             out.push([r, g, b, (inside * 255 / (SAMPLES * SAMPLES)) as u8]);
         }
@@ -232,7 +212,7 @@ pub(crate) fn icon_path(theme: &str) -> std::path::PathBuf {
             format!("own-{:x}", std::hash::Hasher::finish(&hasher))
         }
         None if theme == "mine" => format!("mine-{}-prompt", crate::mytheme::tag()),
-        None => format!("{theme}-prompt"), // the names without "-prompt" had the V
+        None => "velora".into(),
     };
     crate::commands::data_dir().join("icons").join(format!("{name}.ico"))
 }
@@ -276,7 +256,7 @@ fn bitmap(pixels: &[[u8; 4]], n: usize) -> Vec<u8> {
     out
 }
 
-/// Gives Velora's icon the theme's colours: writes the icon file, the Windows Terminal profile
+/// Puts Velora's logo everywhere: writes the icon file, the Windows Terminal profile
 /// (its tab is called "Velora"), and the desktop and Start menu shortcuts.
 /// Returns the icon file. With `wait`, it waits until the shortcuts are made (for the setup page).
 pub(crate) fn update_icons(theme: &str, wait: bool) -> std::path::PathBuf {
@@ -343,7 +323,7 @@ mod tests {
         assert!(six.starts_with("\x1bP0;1;0q\"1;1;40;50") && six.ends_with("\x1b\\"));
         let ico = ico("dark");
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 5, 0]);
-        assert_eq!(colours("dark").2, [28, 28, 28]); // a white tile gets a dark mark
+        assert_eq!(colours("ocean"), (BROWN, CREAM)); // a theme doesn't change the logo
     }
 
     #[test]

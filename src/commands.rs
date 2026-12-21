@@ -505,7 +505,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 34] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 35] = [
+    ("2.0.8", &["Velora's logo stays the same in every theme (theme mine still has your own colours)"]),
     ("2.0.7", &["The taskbar shows a new logo right away instead of the old one"]),
     ("2.0.6", &["The logo is now >_, made from Velora's V"]),
     ("2.0.5", &["The normal logo is now a cream V on brown"]),
@@ -616,7 +617,7 @@ impl App {
                 None => {
                     self.say("Pick a theme, e.g. theme rust:", ACCENT);
                     for (theme, about) in crate::ui::THEMES {
-                        self.say(&format!("  {theme:<8} {about}"), BLUE);
+                        self.say(&format!("  {theme:<9} {about}"), BLUE);
                     }
                 }
             },

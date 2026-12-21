@@ -736,7 +736,7 @@ fn main() -> io::Result<()> {
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture)?; // clicks and the wheel
     ui::window_background(&app.theme);
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora Terminal"))?; // the tab's name
-    // The first time (or after a new install), make the icon and shortcuts in the theme's colours.
+    // The first time (or after a new install), make the icon and shortcuts.
     if !logo::icon_path(&app.theme).exists() {
         setup::install(&app.theme, false); // icon, shortcuts, profile and the Installed apps entry
     }

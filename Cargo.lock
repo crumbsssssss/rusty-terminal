@@ -1541,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "velora"
-version = "2.0.7"
+version = "2.0.8"
 dependencies = [
  "crossterm_winapi",
  "ratatui",

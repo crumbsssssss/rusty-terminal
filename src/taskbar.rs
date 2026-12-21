@@ -58,6 +58,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetAncestor(hwnd: Hwnd, flags: u32) -> Hwnd;
     fn GetForegroundWindow() -> Hwnd;
+    fn GetClassNameW(hwnd: Hwnd, name: *mut u16, size: i32) -> i32;
     fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn LoadImageW(instance: Hwnd, name: *const u16, kind: u32, width: i32, height: i32, flags: u32) -> isize;
 }
@@ -78,12 +79,24 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
+/// Is this a Windows Terminal window (and not, say, Chrome)?
+fn is_terminal(hwnd: Hwnd) -> bool {
+    let mut name = [0u16; 64];
+    let length = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), 64) }.max(0) as usize;
+    String::from_utf16_lossy(&name[..length]) == "CASCADIA_HOSTING_WINDOW_CLASS"
+}
+
 /// The Windows Terminal window Rusty runs in: the owner of Rusty's hidden console window.
+/// If that isn't known, the window in front, but only if it is a terminal: it could be any app.
 fn terminal_window() -> Hwnd {
     unsafe {
         let console = GetConsoleWindow();
         let owner = GetAncestor(console, 3); // GA_ROOTOWNER
-        if !owner.is_null() && owner != console { owner } else { GetForegroundWindow() }
+        if !owner.is_null() && owner != console {
+            return owner;
+        }
+        let front = GetForegroundWindow();
+        if front == console || is_terminal(front) { front } else { std::ptr::null_mut() }
     }
 }
 

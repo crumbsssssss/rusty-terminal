@@ -728,13 +728,13 @@ fn main() -> io::Result<()> {
     ui::window_background(&app.theme);
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Rusty"))?; // the tab's name
     // The first time (or after a new install), make the icon and shortcuts in the theme's colours.
-    if !commands::data_dir().join("icons").join(format!("{}.ico", app.theme)).exists() {
+    if !logo::icon_path(&app.theme).exists() {
         setup::install(&app.theme, false); // icon, shortcuts, profile and the Installed apps entry
     }
     app.fit_logo();
     update::check_in_background(); // is there a newer Rusty? (says so when the answer comes)
     plan::check_in_background(); // Claude Code and a Pro, Max or Ultra plan? (shows the Claude features)
-    taskbar::apply(&commands::data_dir().join("icons").join(format!("{}.ico", app.theme))); // own taskbar button
+    taskbar::apply(&logo::icon_path(&app.theme)); // own taskbar button
     let result = app.run(&mut terminal);
     taskbar::restore();
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture)?;

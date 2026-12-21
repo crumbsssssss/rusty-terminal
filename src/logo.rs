@@ -126,6 +126,13 @@ pub(crate) fn sixel(theme: &str, size: usize) -> String {
     out + "\x1b\\"
 }
 
+/// Where a theme's icon is saved.
+pub(crate) fn icon_path(theme: &str) -> std::path::PathBuf {
+    // Your own theme's icon gets a new name for new colours: Windows remembers an icon by its file name.
+    let name = if theme == "mine" { format!("mine-{}", crate::mytheme::tag()) } else { theme.to_string() };
+    crate::commands::data_dir().join("icons").join(format!("{name}.ico"))
+}
+
 /// The logo as a Windows .ico file with sizes from 16 to 256 pixels.
 pub(crate) fn ico(theme: &str) -> Vec<u8> {
     const SIZES: [usize; 5] = [16, 24, 32, 48, 256];
@@ -170,9 +177,7 @@ fn bitmap(pixels: &[[u8; 4]], n: usize) -> Vec<u8> {
 /// Returns the icon file. With `wait`, it waits until the shortcuts are made (for the setup page).
 pub(crate) fn update_icons(theme: &str, wait: bool) -> std::path::PathBuf {
     let dir = crate::commands::data_dir();
-    // Your own theme's icon gets a new name for new colours: Windows remembers an icon by its file name.
-    let name = if theme == "mine" { format!("mine-{}", crate::mytheme::tag()) } else { theme.to_string() };
-    let icon = dir.join("icons").join(format!("{name}.ico"));
+    let icon = icon_path(theme);
     let data = ico(theme);
     if fs::create_dir_all(dir.join("icons")).is_err() || fs::write(&icon, &data).is_err() {
         return icon;

@@ -9,14 +9,14 @@ use std::sync::Mutex;
 
 use ratatui::style::Color;
 
-/// Velora's own colours: a dark brown tile with a copper V.
-pub(crate) const BROWN: [u8; 3] = [36, 21, 15];
-pub(crate) const COPPER: [u8; 3] = [199, 139, 84];
+/// Velora's own colours: a brown tile with a cream V.
+pub(crate) const BROWN: [u8; 3] = [59, 36, 22];
+pub(crate) const CREAM: [u8; 3] = [245, 230, 200];
 
 /// The logo's colours for a theme: (tile top-left, tile bottom-right, the V).
 fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
     match theme {
-        "claude" => return (BROWN, BROWN, COPPER), // the default theme has the default logo
+        "claude" => return (BROWN, BROWN, CREAM), // the default theme has the default logo
         "mine" => {
             let (tile, mark) = crate::mytheme::logo();
             return (tile, tile, mark); // exactly the colours you picked
@@ -226,6 +226,7 @@ pub(crate) fn icon_path(theme: &str) -> std::path::PathBuf {
             format!("own-{:x}", std::hash::Hasher::finish(&hasher))
         }
         None if theme == "mine" => format!("mine-{}", crate::mytheme::tag()),
+        None if theme == "claude" => "claude-cream".into(), // was claude.ico with the copper V
         None => theme.to_string(),
     };
     crate::commands::data_dir().join("icons").join(format!("{name}.ico"))
@@ -344,8 +345,8 @@ mod tests {
     fn draws_the_v_and_shrinks_a_picture() {
         let logo = pixels("claude", 64);
         let at = |x: usize, y: usize| logo[y * 64 + x];
-        assert_eq!(at(20, 20), [199, 139, 84, 255]); // on the V's left arm
-        assert_eq!(at(32, 20), [36, 21, 15, 255]); // between the arms: the tile
+        assert_eq!(at(20, 20), [245, 230, 200, 255]); // on the V's left arm
+        assert_eq!(at(32, 20), [59, 36, 22, 255]); // between the arms: the tile
         assert_eq!(at(0, 0)[3], 0); // outside the round corner
         // A picture that is red (blue, green, red, solid) on the left and see-through on the right.
         let picture: Vec<u8> = (0..PICTURE * PICTURE).flat_map(|i| if i % PICTURE < PICTURE / 2 { [0, 0, 255, 255] } else { [0; 4] }).collect();

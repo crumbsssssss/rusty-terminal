@@ -505,7 +505,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 31] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 32] = [
+    ("2.0.5", &["The normal logo is now a cream V on brown"]),
     ("2.0.4", &["The compiler's warnings are red too"]),
     ("2.0.3", &["No more yellow: messages about mistakes are red, warnings are orange"]),
     ("2.0.2", &["Other models has a way back: Newest models"]),

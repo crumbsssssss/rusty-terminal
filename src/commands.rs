@@ -88,7 +88,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("usage", "", "Show your 5-hour and weekly Claude limits"),
     ("theme", "NAME", "Change the colours (type theme to see them all)"),
     ("color", "NAME #HEX", "Pick your own colours, the logo too (theme mine)"),
-    ("logo", "PICTURE", "Use any picture as the logo (logo reset for the V)"),
+    ("logo", "PICTURE", "Use any picture as the logo (logo reset for the normal one)"),
     ("share", "", "Zip your project to send to a friend (without target)"),
     ("github", "", "Open Velora's open-source code on GitHub"),
     ("changelog", "", "What is new in each version"),
@@ -253,7 +253,7 @@ pub(crate) const HELP: &[&str] = &[
     "  ask QUESTION      ask Claude; it sees your screen, files and notes, and remembers the chat",
     "  theme NAME        change the colours (type theme to see them all)",
     "  color NAME #HEX   pick your own colours, the logo too (color shows them all)",
-    "  logo PICTURE      use any picture as the logo; logo reset brings the V back",
+    "  logo PICTURE      use any picture as the logo; logo reset brings the normal one back",
     "  share             zip your project for a friend (without the big target folder)",
     "  github            open Velora's open-source code on GitHub",
     "  changelog         what is new in each version",
@@ -505,7 +505,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 32] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 33] = [
+    ("2.0.6", &["The logo is now >_, made from Velora's V"]),
     ("2.0.5", &["The normal logo is now a cream V on brown"]),
     ("2.0.4", &["The compiler's warnings are red too"]),
     ("2.0.3", &["No more yellow: messages about mistakes are red, warnings are orange"]),
@@ -758,17 +759,17 @@ impl App {
         self.logo_dirty = true;
     }
 
-    /// logo: any picture as the logo, or reset for Velora's V.
+    /// logo: any picture as the logo, or reset for Velora's own.
     fn change_logo(&mut self, file: &str) {
         match file {
             "" => {
                 self.say("Type logo and a picture file, e.g. logo C:\\Pictures\\cat.png (or drag the file in).", ACCENT);
-                self.say("logo reset brings Velora's V back. Its colours: theme mine, then color logo #HEX and color mark #HEX.", ACCENT);
+                self.say("logo reset brings Velora's logo back. Its colours: theme mine, then color logo #HEX and color mark #HEX.", ACCENT);
             }
             "reset" => {
                 crate::logo::use_default();
                 self.show_logo();
-                self.say("The logo is Velora's V again.", ACCENT);
+                self.say("The logo is Velora's own again.", ACCENT);
             }
             _ => {
                 let path = match file.strip_prefix('~') {
@@ -781,7 +782,7 @@ impl App {
                 match crate::logo::use_picture(&path) {
                     Ok(()) => {
                         self.show_logo();
-                        self.say("That's your logo now: here, on the desktop and in the taskbar. logo reset brings the V back.", ACCENT);
+                        self.say("That's your logo now: here, on the desktop and in the taskbar. logo reset brings the normal one back.", ACCENT);
                     }
                     Err(why) => self.say(&format!("x Could not use it: {why}"), ERROR),
                 }

@@ -19,7 +19,7 @@ pub(crate) const SLOTS: [(&str, &str, [u8; 3]); 10] = [
     ("code", "code in Claude's answers", [140, 150, 205]),
     ("background", "the window's background", [12, 12, 12]),
     ("logo", "the logo's tile", crate::logo::BROWN),
-    ("mark", "the V on the logo", crate::logo::CREAM),
+    ("mark", "the >_ on the logo", crate::logo::CREAM),
 ];
 
 /// Your colours, kept here so drawing doesn't read the file for every letter.

@@ -1,4 +1,4 @@
-//! Velora's logo, a V on a rounded tile in the theme's colours (or your own picture, with
+//! Velora's logo, ">_" on a rounded tile in the theme's colours (or your own picture, with
 //! "logo FILE"): as a small picture at the top of the screen (a "sixel" image) and as the
 //! Windows icon of the shortcuts.
 
@@ -9,11 +9,11 @@ use std::sync::Mutex;
 
 use ratatui::style::Color;
 
-/// Velora's own colours: a brown tile with a cream V.
+/// Velora's own colours: a brown tile with a cream ">_".
 pub(crate) const BROWN: [u8; 3] = [59, 36, 22];
 pub(crate) const CREAM: [u8; 3] = [245, 230, 200];
 
-/// The logo's colours for a theme: (tile top-left, tile bottom-right, the V).
+/// The logo's colours for a theme: (tile top-left, tile bottom-right, the ">_").
 fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
     match theme {
         "claude" => return (BROWN, BROWN, CREAM), // the default theme has the default logo
@@ -35,14 +35,20 @@ fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
     (light, dark, mark)
 }
 
-/// The shapes, on a 512 x 512 grid: a rounded square tile, and the V by its corners.
+/// The shapes, on a 512 x 512 grid: a rounded square tile, and the ">_": Velora's V
+/// on its side (by its corners), then a bar.
 fn in_tile(x: f32, y: f32) -> bool {
     let (cx, cy) = (x.clamp(116.0, 396.0), y.clamp(116.0, 396.0));
     (x - cx).powi(2) + (y - cy).powi(2) <= 116.0 * 116.0
 }
 
-fn on_mark(x: f32, y: f32) -> bool {
-    const V: [(f32, f32); 7] = [(117.8, 153.6), (204.8, 153.6), (256.0, 261.1), (307.2, 153.6), (394.2, 153.6), (285.0, 378.9), (227.0, 378.9)];
+fn on_mark(x: f32, y: f32, size: usize) -> bool {
+    const V: [(f32, f32); 7] = [(108.7, 374.9), (108.7, 300.0), (201.2, 256.0), (108.7, 212.0), (108.7, 137.1), (302.5, 231.1), (302.5, 280.9)];
+    // In the smallest icon the "_" is two whole pixels thick, or it would nearly disappear.
+    let bar = if size <= 16 { 320.0..384.0 } else { 325.0..374.9 };
+    if (263.8..403.3).contains(&x) && bar.contains(&y) {
+        return true;
+    }
     // Walk right from the point: it is inside the shape if that crosses its edges an odd number of times.
     (0..V.len()).fold(false, |inside, i| {
         let ((ax, ay), (bx, by)) = (V[i], V[(i + 1) % V.len()]);
@@ -97,7 +103,7 @@ $bytes = New-Object byte[] ($n * $n * 4)
     Ok(())
 }
 
-/// "logo reset": back to Velora's V.
+/// "logo reset": back to Velora's ">_".
 pub(crate) fn use_default() {
     let _ = fs::remove_file(own_path());
     *OWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
@@ -150,7 +156,7 @@ pub(crate) fn pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
                     let py = (y as f32 + (sy as f32 + 0.5) / SAMPLES as f32) * 512.0 / size as f32;
                     if in_tile(px, py) {
                         inside += 1;
-                        marked += on_mark(px, py) as usize;
+                        marked += on_mark(px, py, size) as usize;
                     }
                 }
             }
@@ -225,9 +231,8 @@ pub(crate) fn icon_path(theme: &str) -> std::path::PathBuf {
             std::hash::Hash::hash(&picture, &mut hasher);
             format!("own-{:x}", std::hash::Hasher::finish(&hasher))
         }
-        None if theme == "mine" => format!("mine-{}", crate::mytheme::tag()),
-        None if theme == "claude" => "claude-cream".into(), // was claude.ico with the copper V
-        None => theme.to_string(),
+        None if theme == "mine" => format!("mine-{}-prompt", crate::mytheme::tag()),
+        None => format!("{theme}-prompt"), // the names without "-prompt" had the V
     };
     crate::commands::data_dir().join("icons").join(format!("{name}.ico"))
 }
@@ -342,11 +347,12 @@ mod tests {
     }
 
     #[test]
-    fn draws_the_v_and_shrinks_a_picture() {
+    fn draws_the_prompt_and_shrinks_a_picture() {
         let logo = pixels("claude", 64);
         let at = |x: usize, y: usize| logo[y * 64 + x];
-        assert_eq!(at(20, 20), [245, 230, 200, 255]); // on the V's left arm
-        assert_eq!(at(32, 20), [59, 36, 22, 255]); // between the arms: the tile
+        assert_eq!(at(15, 20), [245, 230, 200, 255]); // on the top arm of the ">"
+        assert_eq!(at(42, 44), [245, 230, 200, 255]); // on the "_"
+        assert_eq!(at(15, 32), [59, 36, 22, 255]); // between the arms: the tile
         assert_eq!(at(0, 0)[3], 0); // outside the round corner
         // A picture that is red (blue, green, red, solid) on the left and see-through on the right.
         let picture: Vec<u8> = (0..PICTURE * PICTURE).flat_map(|i| if i % PICTURE < PICTURE / 2 { [0, 0, 255, 255] } else { [0; 4] }).collect();

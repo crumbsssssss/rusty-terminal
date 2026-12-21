@@ -501,7 +501,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 24] = [
+const CHANGELOG: [(&str, &[&str]); 25] = [
+    ("1.11.2", &["rust mode and claude mode have their own colours", "The top shows the tokens and money used since you opened Rusty", "An answer's price no longer includes the older questions in the chat"]),
     ("1.11.1", &["Opus 5.6 and Sonnet 5.6 replace Opus 5.5 and Sonnet 5.5"]),
     ("1.11.0", &["Shift+Tab switches to claude mode: just type to talk to Claude", "Sonnet 5.6 and Opus 5.6, and Other models with all the older ones"]),
     ("1.10.4", &["remote works again after its session was deleted"]),

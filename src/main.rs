@@ -67,7 +67,8 @@ struct App {
     model: usize,           // which of ask::MODELS ask uses
     effort: usize,          // which of ask::EFFORTS ask uses
     tokens: TokenCount,     // tokens Claude wrote for the current question
-    cost: Option<(u64, f64)>,     // the last answer's tokens used and price in dollars
+    cost: Option<(u64, Option<f64>)>, // the last answer's tokens used and price in dollars (if known)
+    spent: (u64, f64),            // tokens and dollars since Rusty was opened (shown in the header)
     limits: Option<(f64, f64)>,   // how full the 5-hour and weekly limits are (0.0 to 1.0)
     answer_open: bool,      // the last answer line is unfinished: more text goes on its end
     run_next: Option<String>, // a command a click asked for, run by the main loop
@@ -118,6 +119,7 @@ impl App {
             effort,
             tokens: TokenCount::default(),
             cost: None,
+            spent: (0, 0.0),
             limits: None,
             answer_open: false,
             run_next: None,
@@ -188,7 +190,10 @@ impl App {
             if was_asking {
                 // What the answer used: tokens, money, and how full your limits are now.
                 if let Some((tokens, usd)) = self.cost.take() {
-                    time += &format!(" · {tokens} tokens · ${usd:.4}");
+                    time += &format!(" · {tokens} tokens");
+                    if let Some(usd) = usd {
+                        time += &format!(" · ${usd:.4}");
+                    }
                 }
                 if let Some((five, week)) = self.limits.take() {
                     time += &format!(" · 5h {:.0}% · week {:.0}%", five * 100.0, week * 100.0);

@@ -437,12 +437,18 @@ impl App {
 
         // Header: three short info lines.
         let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
+        // What Claude used since Rusty was opened: it starts at 0 every time.
+        let spent = if crate::plan::ready() {
+            format!(" · {} tokens · ${:.4} since opening", short_number(self.spent.0), self.spent.1)
+        } else {
+            String::new()
+        };
         let head = vec![
             Line::from(vec![
                 Span::from("Rusty Terminal").fg(TEXT).bold(),
                 Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM),
             ]),
-            Line::from(format!("{} · {} mode", self.rust_version, if self.claude_mode { "claude" } else { "rust" })).fg(DIM),
+            Line::from(format!("{} · {} mode{spent}", self.rust_version, if self.claude_mode { "claude" } else { "rust" })).fg(DIM),
             Line::from(cwd).fg(DIM),
         ];
         // The logo picture goes in the empty corner on the left (main.rs draws it after the frame).
@@ -721,7 +727,7 @@ impl App {
 
         // Mode line. Ctrl+C stops a running program, otherwise it quits the app.
         let mut spans = vec![
-            Span::from(if self.claude_mode { "  ▸▸ claude mode on" } else { "  ▸▸ rust mode on" }).fg(ACCENT),
+            if self.claude_mode { Span::from("  ▸▸ claude mode").fg(ACCENT) } else { Span::from("  ▸▸ rust mode").fg(BLUE) },
             // The model and effort ask uses.
             Span::from(format!(
                 "{}{}",

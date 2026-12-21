@@ -80,6 +80,19 @@ pub(crate) fn chat_path() -> PathBuf {
     data_dir().join("chat.txt")
 }
 
+/// What the chat had cost after its last answer, as "id dollars". Claude reports the price of the
+/// whole chat each time, so the new answer's price is the difference.
+fn chat_cost_path() -> PathBuf {
+    data_dir().join("chat-cost.txt")
+}
+
+/// The price of the newest answer. None when this chat's earlier price was never saved.
+fn new_cost(saved: &str, chat: &str, total: f64) -> Option<f64> {
+    let (id, before) = saved.trim().split_once(' ')?;
+    let before: f64 = before.parse().ok()?;
+    (id == chat).then_some(if total >= before { total - before } else { total })
+}
+
 /// Where the last known 5-hour and weekly usage is kept, for the `usage` command and Claude mode.
 pub(crate) fn usage_path() -> PathBuf {
     data_dir().join("usage.txt")
@@ -394,9 +407,20 @@ impl App {
                 self.say(&text, Color::LightRed);
             }
             Stream::Chat(id) => {
+                if std::fs::read_to_string(chat_path()).map_or(true, |old| old.trim() != id) {
+                    let _ = std::fs::write(chat_cost_path(), format!("{id} 0")); // a new chat has cost nothing yet
+                }
                 let _ = std::fs::write(chat_path(), id);
             }
-            Stream::Cost(tokens, usd) => self.cost = Some((tokens, usd)),
+            Stream::Cost(tokens, total) => {
+                let chat = std::fs::read_to_string(chat_path()).unwrap_or_default();
+                let saved = std::fs::read_to_string(chat_cost_path()).unwrap_or_default();
+                let usd = new_cost(&saved, chat.trim(), total);
+                let _ = std::fs::write(chat_cost_path(), format!("{} {total}", chat.trim()));
+                self.cost = Some((tokens, usd));
+                self.spent.0 += tokens;
+                self.spent.1 += usd.unwrap_or(0.0);
+            }
             Stream::Limits(five, week) => {
                 let _ = save_usage(five, week);
                 self.limits = Some((five, week));
@@ -443,6 +467,15 @@ mod tests {
         assert_eq!(read_stream(r#"{"type":"result","is_error":true,"result":"Bad model"}"#), Stream::Failed("Bad model".into()));
         assert_eq!(read_stream("Error: not logged in"), Stream::Failed("Error: not logged in".into()));
         assert_eq!(read_stream(""), Stream::Other);
+    }
+
+    #[test]
+    fn an_answer_costs_only_its_own_part() {
+        assert_eq!(new_cost("abc 0", "abc", 0.5), Some(0.5)); // a new chat
+        assert_eq!(new_cost("abc 0.5", "abc", 0.75), Some(0.25)); // the old 0.5 isn't counted again
+        assert_eq!(new_cost("abc 0.5", "abc", 0.25), Some(0.25)); // Claude started counting again
+        assert_eq!(new_cost("abc 0.5", "xyz", 0.75), None); // another chat's price
+        assert_eq!(new_cost("", "abc", 0.75), None);
     }
 
     #[test]

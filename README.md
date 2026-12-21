@@ -1,17 +1,19 @@
-# Rusty Terminal
+![Velora](docs/banner.png)
 
-A Windows terminal made for learning Rust: friendly errors, 15 themes, and Claude to help when you're stuck.
+# Velora
 
-![Rusty Terminal after a failed run, with "Ask Claude about this"](docs/screenshot.png)
+A Windows terminal made for learning Rust: friendly errors, 16 themes, and Claude to help when you're stuck.
+
+![Velora after a failed run, with "Ask Claude about this"](docs/screenshot.png)
 
 ## Download
 
-Get **[Rusty-Terminal-Setup.exe](https://github.com/crumbsssssss/rusty-terminal/releases/latest/download/Rusty-Terminal-Setup.exe)** and double-click it.
-The setup page installs Rusty, makes a desktop shortcut and checks for Rust and Claude Code.
+Get the setup .exe from the **[latest release](https://github.com/crumbsssssss/velora/releases/latest)** and double-click it.
+The setup page installs Velora, makes a desktop shortcut and checks for Rust and Claude Code.
 
 - Windows may say "Windows protected your PC" because the file isn't signed: click **More info → Run anyway**.
 - You need [Rust](https://rustup.rs). The Claude features (`ask`, `why`, Ask Claude) need [Claude Code](https://claude.com/claude-code) with a Claude Pro or Max plan.
-- Rusty tells you when a new version is out. Type `update` to get it.
+- Velora tells you when a new version is out. Type `update` to get it.
 - Uninstall it from **Settings → Apps → Installed apps**.
 
 ## What it does
@@ -19,11 +21,12 @@ The setup page installs Rusty, makes a desktop shortcut and checks for Rust and 
 - `new`, `run`, `build`, `check`, `test` and the other cargo commands, with errors in plain red and a short summary
 - **Ask Claude about this** under every error, and `why` to explain the last one
 - Click everything: past commands, the `-->` line of an error opens the file in VS Code
-- 15 themes (`theme`); the desktop and taskbar icon follow the theme
-- Shift+Tab switches between rust mode and claude mode, where you just type to talk to Claude
+- 16 themes (`theme`), one with your own colours; the desktop and taskbar icon follow the theme
+- `logo PICTURE` puts your own picture as the logo
+- Shift+Tab (or a click on the mode) switches between rust mode and claude mode, where you just type to talk to Claude
 - Ctrl+R history search, a first-time guide (`guide`), `changelog` and `credits`
 
-Type `help` inside Rusty for every command.
+Type `help` inside Velora for every command.
 
 ## Build it yourself
 

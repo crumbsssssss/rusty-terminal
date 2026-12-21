@@ -1,17 +1,27 @@
-//! The ">_" logo, drawn from three simple shapes in the theme's colours: as a small picture at
-//! the top of the screen (a "sixel" image) and as the Windows icon of the shortcuts.
+//! Velora's logo, a V on a rounded tile in the theme's colours (or your own picture, with
+//! "logo FILE"): as a small picture at the top of the screen (a "sixel" image) and as the
+//! Windows icon of the shortcuts.
 
 use std::fs;
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use ratatui::style::Color;
 
-/// The logo's colours for a theme: (tile top-left, tile bottom-right, the ">_" mark).
+/// Velora's own colours: a dark brown tile with a copper V.
+pub(crate) const BROWN: [u8; 3] = [36, 21, 15];
+pub(crate) const COPPER: [u8; 3] = [199, 139, 84];
+
+/// The logo's colours for a theme: (tile top-left, tile bottom-right, the V).
 fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
-    if theme == "mine" {
-        // Your own tile and mark colours: the tile goes from a bit lighter to a bit darker, like the others.
-        let (tile, mark) = crate::mytheme::logo();
-        return (tile.map(|c| c + (255 - c) / 4), tile.map(|c| (c as u16 * 72 / 100) as u8), mark);
+    match theme {
+        "claude" => return (BROWN, BROWN, COPPER), // the default theme has the default logo
+        "mine" => {
+            let (tile, mark) = crate::mytheme::logo();
+            return (tile, tile, mark); // exactly the colours you picked
+        }
+        _ => {}
     }
     let accent = match crate::ui::themed(theme, crate::ui::ACCENT, false) {
         Color::Rgb(r, g, b) => [r, g, b],
@@ -25,24 +35,98 @@ fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
     (light, dark, mark)
 }
 
-/// The shapes, on a 512 x 512 grid: a rounded square tile, and the ">" and "_" as thick lines.
+/// The shapes, on a 512 x 512 grid: a rounded square tile, and the V by its corners.
 fn in_tile(x: f32, y: f32) -> bool {
     let (cx, cy) = (x.clamp(116.0, 396.0), y.clamp(116.0, 396.0));
     (x - cx).powi(2) + (y - cy).powi(2) <= 116.0 * 116.0
 }
 
 fn on_mark(x: f32, y: f32) -> bool {
-    const LINES: [((f32, f32), (f32, f32)); 3] = [
-        ((144.0, 168.0), (246.0, 256.0)), // ">" top half
-        ((246.0, 256.0), (144.0, 344.0)), // ">" bottom half
-        ((280.0, 344.0), (368.0, 344.0)), // "_"
-    ];
-    LINES.iter().any(|&((ax, ay), (bx, by))| {
-        // How far the point is from this line segment.
-        let (dx, dy) = (bx - ax, by - ay);
-        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-        (x - ax - t * dx).powi(2) + (y - ay - t * dy).powi(2) <= 33.0 * 33.0
+    const V: [(f32, f32); 7] = [(117.8, 153.6), (204.8, 153.6), (256.0, 261.1), (307.2, 153.6), (394.2, 153.6), (285.0, 378.9), (227.0, 378.9)];
+    // Walk right from the point: it is inside the shape if that crosses its edges an odd number of times.
+    (0..V.len()).fold(false, |inside, i| {
+        let ((ax, ay), (bx, by)) = (V[i], V[(i + 1) % V.len()]);
+        let crosses = (ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay);
+        inside != crosses
     })
+}
+
+/// Your own logo picture is kept as 256 x 256 pixels, 4 bytes each: blue, green, red, how solid.
+const PICTURE: usize = 256;
+
+/// Your own picture, kept here so the file is read once. The outer None: not read yet.
+static OWN: Mutex<Option<Option<Vec<u8>>>> = Mutex::new(None);
+
+fn own_path() -> std::path::PathBuf {
+    crate::commands::data_dir().join("logo.bin")
+}
+
+fn own() -> Option<Vec<u8>> {
+    let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
+    own.get_or_insert_with(|| if cfg!(test) { None } else { fs::read(own_path()).ok().filter(|p| p.len() == PICTURE * PICTURE * 4) }).clone()
+}
+
+/// "logo FILE": uses a picture (png, jpg, bmp, gif or ico) as the logo. PowerShell opens and shrinks it.
+pub(crate) fn use_picture(file: &Path) -> Result<(), String> {
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$from = [Drawing.Image]::FromFile($env:VELORA_FROM); $n = 256
+$to = New-Object Drawing.Bitmap $n, $n, ([Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$g = [Drawing.Graphics]::FromImage($to); $g.InterpolationMode = 'HighQualityBicubic'
+$k = [Math]::Min($n / $from.Width, $n / $from.Height); $w = $from.Width * $k; $h = $from.Height * $k
+$g.DrawImage($from, [single](($n - $w) / 2), [single](($n - $h) / 2), [single]$w, [single]$h)
+$d = $to.LockBits((New-Object Drawing.Rectangle 0, 0, $n, $n), 'ReadOnly', 'Format32bppArgb')
+$bytes = New-Object byte[] ($n * $n * 4)
+[Runtime.InteropServices.Marshal]::Copy($d.Scan0, $bytes, 0, $bytes.Length)
+[IO.File]::WriteAllBytes($env:VELORA_TO, $bytes)";
+    let made = own_path().with_extension("new"); // the old logo stays if this goes wrong
+    fs::create_dir_all(crate::commands::data_dir()).map_err(|e| e.to_string())?;
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", SCRIPT])
+        .env("VELORA_FROM", file)
+        .env("VELORA_TO", &made)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() || fs::metadata(&made).map_or(0, |f| f.len()) != (PICTURE * PICTURE * 4) as u64 {
+        let _ = fs::remove_file(&made);
+        return Err("Windows can't open it as a picture. Use a png, jpg, bmp, gif or ico file.".into());
+    }
+    fs::rename(&made, own_path()).map_err(|e| e.to_string())?;
+    *OWN.lock().unwrap_or_else(|e| e.into_inner()) = None; // read the new one next time
+    Ok(())
+}
+
+/// "logo reset": back to Velora's V.
+pub(crate) fn use_default() {
+    let _ = fs::remove_file(own_path());
+    *OWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
+}
+
+/// Your picture at another size: each new pixel is the average of the old ones it covers.
+fn resize(picture: &[u8], size: usize) -> Vec<[u8; 4]> {
+    let covers = |i: usize| {
+        let start = i * PICTURE / size;
+        start..((i + 1) * PICTURE).div_ceil(size).clamp(start + 1, PICTURE)
+    };
+    let mut out = Vec::with_capacity(size * size);
+    for y in 0..size {
+        for x in 0..size {
+            let (mut sum, mut solid, mut count) = ([0u32; 3], 0, 0);
+            for py in covers(y) {
+                for px in covers(x) {
+                    let p = &picture[(py * PICTURE + px) * 4..][..4];
+                    let alpha = p[3] as u32;
+                    (0..3).for_each(|i| sum[i] += p[2 - i] as u32 * alpha); // see-through pixels don't add colour
+                    solid += alpha;
+                    count += 1;
+                }
+            }
+            let [r, g, b] = sum.map(|c| (c / solid.max(1)) as u8);
+            out.push([r, g, b, (solid / count) as u8]);
+        }
+    }
+    out
 }
 
 fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
@@ -51,6 +135,9 @@ fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
 
 /// The logo as `size` x `size` pixels: red, green, blue and how solid (0 = see-through).
 pub(crate) fn pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
+    if let Some(picture) = own() {
+        return resize(&picture, size);
+    }
     let (light, dark, mark) = colours(theme);
     const SAMPLES: usize = 4; // 4 x 4 looks per pixel, for smooth edges
     let mut out = Vec::with_capacity(size * size);
@@ -76,7 +163,8 @@ pub(crate) fn pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
 }
 
 /// The logo as a sixel image: text the terminal (Windows Terminal 1.22+) shows as a picture.
-pub(crate) fn sixel(theme: &str, size: usize) -> String {
+/// `top` empty pixels above it put it in the middle of the lines next to it.
+pub(crate) fn sixel(theme: &str, size: usize, top: usize) -> String {
     let pixels = pixels(theme, size);
     // A sixel picture has at most 256 colours, so round the colours until they fit.
     let (mut palette, mut index) = (Vec::new(), Vec::new());
@@ -98,16 +186,18 @@ pub(crate) fn sixel(theme: &str, size: usize) -> String {
             break;
         }
     }
-    let mut out = format!("\x1bP0;1;0q\"1;1;{size};{size}"); // the 1 keeps unpainted pixels see-through
+    index.splice(0..0, vec![None; top * size]);
+    let height = top + size;
+    let mut out = format!("\x1bP0;1;0q\"1;1;{size};{height}"); // the 1 keeps unpainted pixels see-through
     for (i, c) in palette.iter().enumerate() {
         out += &format!("#{i};2;{};{};{}", c[0] as u32 * 100 / 255, c[1] as u32 * 100 / 255, c[2] as u32 * 100 / 255);
     }
     // Each line of sixel text paints a band 6 pixels tall, one colour at a time.
-    for band in (0..size).step_by(6) {
+    for band in (0..height).step_by(6) {
         for colour in 0..palette.len() {
             let columns: Vec<u8> = (0..size)
                 .map(|x| {
-                    let bits = (0..6).filter(|k| band + k < size && index[(band + k) * size + x] == Some(colour));
+                    let bits = (0..6).filter(|k| band + k < height && index[(band + k) * size + x] == Some(colour));
                     63 + bits.fold(0, |acc, k| acc | 1 << k)
                 })
                 .collect();
@@ -128,8 +218,16 @@ pub(crate) fn sixel(theme: &str, size: usize) -> String {
 
 /// Where a theme's icon is saved.
 pub(crate) fn icon_path(theme: &str) -> std::path::PathBuf {
-    // Your own theme's icon gets a new name for new colours: Windows remembers an icon by its file name.
-    let name = if theme == "mine" { format!("mine-{}", crate::mytheme::tag()) } else { theme.to_string() };
+    // Your own colours or picture get a new name each time: Windows remembers an icon by its file name.
+    let name = match own() {
+        Some(picture) => {
+            let mut hasher = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&picture, &mut hasher);
+            format!("own-{:x}", std::hash::Hasher::finish(&hasher))
+        }
+        None if theme == "mine" => format!("mine-{}", crate::mytheme::tag()),
+        None => theme.to_string(),
+    };
     crate::commands::data_dir().join("icons").join(format!("{name}.ico"))
 }
 
@@ -172,8 +270,8 @@ fn bitmap(pixels: &[[u8; 4]], n: usize) -> Vec<u8> {
     out
 }
 
-/// Gives Rusty's icon the theme's colours: writes the icon file, the Windows Terminal profile
-/// (its tab is called "Rusty"), and the desktop and Start menu shortcuts.
+/// Gives Velora's icon the theme's colours: writes the icon file, the Windows Terminal profile
+/// (its tab is called "Velora"), and the desktop and Start menu shortcuts.
 /// Returns the icon file. With `wait`, it waits until the shortcuts are made (for the setup page).
 pub(crate) fn update_icons(theme: &str, wait: bool) -> std::path::PathBuf {
     let dir = crate::commands::data_dir();
@@ -185,27 +283,27 @@ pub(crate) fn update_icons(theme: &str, wait: bool) -> std::path::PathBuf {
     crate::setup::set_display_icon(&icon.display().to_string());
     let home = crate::commands::home();
     let profile = serde_json::json!({ "profiles": [{
-        "guid": "{6f1d3c2a-8b47-4e1f-9a2d-52757374792d}",
-        "name": "Rusty Terminal",
+        "guid": "{6f1d3c2a-8b47-4e1f-9a2d-56656c6f7261}",
+        "name": "Velora",
         "commandline": crate::setup::exe(),
         "startingDirectory": home.join("rust-practice"),
         "icon": icon,
-        "tabTitle": "Rusty",
+        "tabTitle": "Velora",
         "suppressApplicationTitle": true,
     }]});
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let fragments = std::path::Path::new(&local).join("Microsoft").join("Windows Terminal").join("Fragments").join("RustyTerminal");
+        let fragments = std::path::Path::new(&local).join("Microsoft").join("Windows Terminal").join("Fragments").join("Velora");
         if fs::create_dir_all(&fragments).is_ok() {
-            let _ = fs::write(fragments.join("rusty.json"), profile.to_string());
+            let _ = fs::write(fragments.join("velora.json"), profile.to_string());
         }
     }
     // PowerShell makes the shortcuts. A new icon path is what makes Windows show the new colour.
     let script = format!(
         "$s = New-Object -ComObject WScript.Shell
-foreach ($p in @(([Environment]::GetFolderPath('Desktop') + '\\Rusty Terminal.lnk'), ($env:APPDATA + '\\Microsoft\\Windows\\Start Menu\\Programs\\Rusty Terminal.lnk'))) {{
+foreach ($p in @(([Environment]::GetFolderPath('Desktop') + '\\Velora.lnk'), ($env:APPDATA + '\\Microsoft\\Windows\\Start Menu\\Programs\\Velora.lnk'))) {{
   $l = $s.CreateShortcut($p)
   $l.TargetPath = $env:LOCALAPPDATA + '\\Microsoft\\WindowsApps\\wt.exe'
-  $l.Arguments = '-p \"Rusty Terminal\" \"{exe}\"'
+  $l.Arguments = '-p \"Velora\" \"{exe}\"'
   $l.WorkingDirectory = $env:USERPROFILE + '\\rust-practice'
   $l.IconLocation = '{}' + ',0'
   $l.Save()
@@ -234,20 +332,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn draws_the_logo() {
-        let px = pixels("rust", 64);
-        assert_eq!(px[0][3], 0); // the rounded corner is see-through
-        assert_eq!(px[32 * 64 + 31][3], 255); // the middle is solid
-        let mark = px[(256 * 64 / 512) * 64 + 246 * 64 / 512]; // the tip of the ">"
-        assert_eq!(&mark[..3], &[255, 255, 255]);
-    }
-
-    #[test]
     fn makes_a_sixel_and_an_icon() {
-        let six = sixel("claude", 54);
-        assert!(six.starts_with("\x1bP0;1;0q") && six.ends_with("\x1b\\"));
+        let six = sixel("claude", 40, 10);
+        assert!(six.starts_with("\x1bP0;1;0q\"1;1;40;50") && six.ends_with("\x1b\\"));
         let ico = ico("dark");
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 5, 0]);
         assert_eq!(colours("dark").2, [28, 28, 28]); // a white tile gets a dark mark
+    }
+
+    #[test]
+    fn draws_the_v_and_shrinks_a_picture() {
+        let logo = pixels("claude", 64);
+        let at = |x: usize, y: usize| logo[y * 64 + x];
+        assert_eq!(at(20, 20), [199, 139, 84, 255]); // on the V's left arm
+        assert_eq!(at(32, 20), [36, 21, 15, 255]); // between the arms: the tile
+        assert_eq!(at(0, 0)[3], 0); // outside the round corner
+        // A picture that is red (blue, green, red, solid) on the left and see-through on the right.
+        let picture: Vec<u8> = (0..PICTURE * PICTURE).flat_map(|i| if i % PICTURE < PICTURE / 2 { [0, 0, 255, 255] } else { [0; 4] }).collect();
+        for size in [16, 40, 300] {
+            let small = resize(&picture, size);
+            assert_eq!((small.len(), small[0], small[size - 1][3]), (size * size, [255, 0, 0, 255], 0));
+        }
     }
 }

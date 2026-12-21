@@ -1,4 +1,4 @@
-// Rusty Terminal: a small Rust-flavoured terminal app (a TUI) with
+// Velora: a small Rust-flavoured terminal app (a TUI) with
 // cargo shortcuts, and /claude to jump into Claude Code and back.
 //
 // Files: main.rs (the app and its key loop), ui.rs (how it looks), commands.rs (what commands do),
@@ -42,7 +42,7 @@ struct App {
     logo_drawn: Option<(u16, u16)>, // where it was last drawn
     logo_dirty: bool,               // the picture must be drawn again (new theme, resize, back from Claude)
     logo_cache: (String, String),
-    logo_pixels: usize,             // the logo picture's size: as tall as the 3 header lines
+    logo_pixels: usize,             // the logo picture's size: as tall as 2 of the 3 header lines
     logo_columns: u16,              // the columns it covers, plus one space before the text   // (theme, its sixel picture), so it is made once per theme
     cursor_spot: (u16, u16),        // where the input cursor is, to put it back after the picture
     list_area: Option<ratatui::layout::Rect>, // the command list on screen, for the mouse wheel
@@ -68,7 +68,7 @@ struct App {
     effort: usize,          // which of ask::EFFORTS ask uses
     tokens: TokenCount,     // tokens Claude wrote for the current question
     cost: Option<(u64, Option<f64>)>, // the last answer's tokens used and price in dollars (if known)
-    spent: (u64, f64),            // tokens and dollars since Rusty was opened (shown in the header)
+    spent: (u64, f64),            // tokens and dollars since Velora was opened (shown in the header)
     limits: Option<(f64, f64)>,   // how full the 5-hour and weekly limits are (0.0 to 1.0)
     answer_open: bool,      // the last answer line is unfinished: more text goes on its end
     run_next: Option<String>, // a command a click asked for, run by the main loop
@@ -93,8 +93,8 @@ impl App {
             logo_drawn: None,
             logo_dirty: true,
             logo_cache: (String::new(), String::new()),
-            logo_pixels: 60,
-            logo_columns: 7,
+            logo_pixels: 40,
+            logo_columns: 5,
             cursor_spot: (0, 0),
             list_area: None,
             clickable: Vec::new(),
@@ -127,7 +127,7 @@ impl App {
         // The first time, a short guide; after that a one-line welcome.
         let welcomed = commands::data_dir().join("welcomed");
         if welcomed.exists() {
-            app.say("Welcome to Rusty Terminal! Type help to see the commands.", ACCENT);
+            app.say("Welcome to Velora! Type help to see the commands.", ACCENT);
         } else {
             app.guide();
             let _ = std::fs::create_dir_all(commands::data_dir());
@@ -226,7 +226,7 @@ impl App {
         loop {
             self.show_output();
             if let Some(release) = update::take_newer() {
-                self.say(&format!("  ↑ Rusty v{} is out. Type update, or click here, to get it.", release.version), crate::ui::BLUE);
+                self.say(&format!("  ↑ Velora v{} is out. Type update, or click here, to get it.", release.version), crate::ui::BLUE);
             }
             if let Some((text, ok)) = remote::take_news() {
                 self.say(&text, if ok { ACCENT } else { ERROR });
@@ -367,8 +367,7 @@ impl App {
                 KeyCode::Esc => self.set_input(String::new()),
                 // Shift+Tab switches between rust mode and claude mode.
                 KeyCode::BackTab if plan::ready() => {
-                    self.claude_mode = !self.claude_mode;
-                    self.show_all = false;
+                    self.switch_mode();
                 }
                 KeyCode::PageUp => self.scroll += 10,
                 KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
@@ -461,13 +460,19 @@ fn edit(input: &mut String, cursor: &mut usize, key: KeyCode) -> bool {
 impl App {
     /// The mouse: the wheel scrolls the output; a click on the effort or the model at the
     /// bottom right opens its list.
+    /// Rust mode <-> claude mode, with Shift+Tab or a click on the mode's name.
+    fn switch_mode(&mut self) {
+        self.claude_mode = !self.claude_mode;
+        self.show_all = false;
+    }
+
     /// Draws the logo picture in the header's empty corner, when it is new or was wiped.
     fn draw_logo(&mut self) -> io::Result<()> {
         if self.logo_at.is_some() && (self.logo_dirty || self.logo_at != self.logo_drawn) {
             use ratatui::crossterm::cursor::MoveTo;
             use std::io::Write;
             if self.logo_cache.0 != self.theme || self.logo_cache.1.is_empty() {
-                self.logo_cache = (self.theme.clone(), logo::sixel(&self.theme, self.logo_pixels));
+                self.logo_cache = (self.theme.clone(), logo::sixel(&self.theme, self.logo_pixels, self.logo_pixels / 4));
             }
             let (x, y) = self.logo_at.unwrap_or_default();
             let mut out = io::stdout();
@@ -480,11 +485,11 @@ impl App {
         Ok(())
     }
 
-    /// Sizes the logo from the real letter size: as tall as the 3 header lines, no gap after it.
+    /// Sizes the logo from the real letter size: as tall as 2 lines, in the middle of the 3 header lines.
     fn fit_logo(&mut self) {
         let answer = cell_pixels();
         let (width, height) = answer.unwrap_or((10, 20)); // a usual size if the terminal won't say
-        let size = 3 * height as usize;
+        let size = 2 * height as usize;
         let columns = size.div_ceil(width as usize) as u16 + 1;
         if (size, columns) != (self.logo_pixels, self.logo_columns) {
             self.logo_pixels = size;
@@ -554,6 +559,8 @@ impl App {
                         self.cursor = (row * width + column).min(self.input.chars().count());
                         self.input_selected = false;
                     }
+                    Click::Mode if self.picker.is_none() && self.question.is_none() && self.approval.is_none() => self.switch_mode(),
+                    Click::Mode => {} // a card is open: answer it first
                     Click::Command(command) => self.set_input(command),
                     Click::Update => self.run_next = Some("update".into()),
                     Click::AskAbout(_) if self.running.is_some() => {
@@ -700,7 +707,7 @@ fn completions(input: &str) -> Vec<&'static (&'static str, &'static str, &'stati
 }
 
 fn main() -> io::Result<()> {
-    // NO_COLOR=1 (set where Rusty may be launched from) turns colours off in crossterm and in
+    // NO_COLOR=1 (set where Velora may be launched from) turns colours off in crossterm and in
     // programs we start, like cargo and claude. Removing it here also cleans what they inherit.
     // SAFETY: no other threads exist yet, so nothing else can read the environment at the same time.
     unsafe { std::env::remove_var("NO_COLOR") };
@@ -717,22 +724,24 @@ fn main() -> io::Result<()> {
     if std::env::args().any(|arg| arg == "--uninstall") {
         return setup::uninstall();
     }
-    // --setup, or this is a copy that isn't installed yet (like Rusty Terminal Setup.exe from a friend).
-    let wants_setup = std::env::args().any(|arg| arg == "--setup") || (std::env::args().len() == 1 && !setup::is_installed_copy());
+    // --setup, or this is a copy that isn't installed yet (like Velora-Setup.exe from a friend).
+    let wants_setup = std::env::args().any(|arg| arg == "--setup")
+        || (std::env::args().len() == 1 && !setup::is_installed_copy() && !setup::was_rusty());
     if wants_setup && !setup::setup()? {
         return Ok(());
     }
+    setup::move_from_rusty();
     let mut app = App::new();
     let mut terminal = ratatui::init();
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture)?; // clicks and the wheel
     ui::window_background(&app.theme);
-    ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Rusty"))?; // the tab's name
+    ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora"))?; // the tab's name
     // The first time (or after a new install), make the icon and shortcuts in the theme's colours.
     if !logo::icon_path(&app.theme).exists() {
         setup::install(&app.theme, false); // icon, shortcuts, profile and the Installed apps entry
     }
     app.fit_logo();
-    update::check_in_background(); // is there a newer Rusty? (says so when the answer comes)
+    update::check_in_background(); // is there a newer Velora? (says so when the answer comes)
     plan::check_in_background(); // Claude Code and a Pro, Max or Ultra plan? (shows the Claude features)
     taskbar::apply(&logo::icon_path(&app.theme)); // own taskbar button
     let result = app.run(&mut terminal);
@@ -745,8 +754,8 @@ fn main() -> io::Result<()> {
         running.stop();
     }
     // After an update, start the new version in this same window.
-    if let Some(new_rusty) = update::restart_wanted() {
-        let status = Command::new(new_rusty).status()?;
+    if let Some(new_velora) = update::restart_wanted() {
+        let status = Command::new(new_velora).status()?;
         std::process::exit(status.code().unwrap_or(0));
     }
     result

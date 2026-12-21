@@ -1,10 +1,10 @@
 ﻿[package]
-name = "rusty-terminal"
-version = "1.11.3"
+name = "velora"
+version = "2.0.0"
 edition = "2024"
 
 [dependencies]
-ratatui = "0.30.2"
+ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] } # to know how far the changelog scrolls
 # Reads askclaude's live JSON output. A hand-made reader would have to undo JSON escapes
 # (\n, \", Ã©, ...) itself; serde_json does that correctly in one line.
 serde_json = "1.0.157"

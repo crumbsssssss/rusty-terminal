@@ -1,4 +1,4 @@
-// askclaude: asks Claude a question from inside Rusty Terminal.
+// askclaude: asks Claude a question from inside Velora.
 // First a small picker chooses the model and effort, then `claude -p` runs in the background
 // and its answer streams in, word by word, like in Claude Code.
 
@@ -52,7 +52,7 @@ const INSTRUCTION: &str = "You help a Rust beginner inside their Rust terminal. 
      point out the issues simply, and help them fix them step by step without writing whole programs for them unless asked. \
      If they ask you to make or change a project, you may create and edit files: they approve each change.";
 
-/// Where the chosen model and effort are saved, e.g. C:\Users\you\.rusty-terminal\settings.txt.
+/// Where the chosen model and effort are saved, e.g. C:\Users\you\.velora\settings.txt.
 pub(crate) fn settings_path() -> PathBuf {
     data_dir().join("settings.txt")
 }
@@ -289,6 +289,12 @@ impl App {
             KeyCode::Down => picker.selected = (picker.selected + 1).min(last),
             KeyCode::Esc => return self.say("(cancelled)", Color::DarkGray),
             KeyCode::Enter => {
+                let name = picker.pick.rows()[picker.selected].0;
+                if crate::plan::locked(name) {
+                    self.say_locked(name);
+                    self.picker = Some(picker); // pick another one
+                    return;
+                }
                 match picker.pick {
                     Pick::Model if picker.selected == OTHER => return self.open_picker(Pick::OtherModel, picker.question),
                     Pick::Model => self.model = picker.selected,
@@ -312,10 +318,19 @@ impl App {
         self.picker = Some(picker); // still choosing
     }
 
+    fn say_locked(&mut self, model: &str) {
+        self.say(&format!("x {model} is locked: you have Claude Pro. Get Claude Max or Claude Ultra to use it."), Color::Yellow);
+    }
+
     /// Runs `claude -p` in the background, in the project folder; its answer streams into the output.
     pub(crate) fn ask_claude(&mut self, question: &str) {
         if self.busy() {
             return;
+        }
+        // Fable can still be the saved model from before, on a bigger plan.
+        if crate::plan::locked(MODELS[self.model].0) {
+            self.say_locked(MODELS[self.model].0);
+            return self.say("Type model to pick another one.", ACCENT);
         }
         // Claude sees the end of this screen, so "why did that fail?" makes sense to it.
         let first = self.lines.len().saturating_sub(100);
@@ -335,7 +350,7 @@ impl App {
             let mut claude = Command::new(program);
             // stream-json: one JSON line per event, so the answer and token count arrive live.
             claude.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
-            // Questions go in as JSON too, so Claude can ask Rusty before it changes a file.
+            // Questions go in as JSON too, so Claude can ask Velora before it changes a file.
             claude.args(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"]);
             claude.args(["--model", MODELS[self.model].1, "--effort", EFFORTS[self.effort].0]);
             // Reading is always allowed; anything else (making or changing a file) asks you first.
@@ -492,7 +507,7 @@ mod tests {
 
     #[test]
     fn saves_and_loads_settings() {
-        let path = std::env::temp_dir().join(format!("rusty-settings-test-{}", std::process::id())).join("settings.txt");
+        let path = std::env::temp_dir().join(format!("velora-settings-test-{}", std::process::id())).join("settings.txt");
         assert_eq!(load_settings(&path), (0, 0)); // no file yet: Haiku, low
         save_settings(&path, 2, 2).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "model=claude-opus-5-6\neffort=high\n");
@@ -523,6 +538,22 @@ mod tests {
         app.picker_key(KeyCode::Enter); // the question makes it go on to the effort, so nothing is saved
         assert_eq!(MODELS[app.model].0, "Sonnet 5");
         assert_eq!(app.picker.as_ref().unwrap().pick, Pick::Effort);
+    }
+
+    #[test]
+    fn fable_is_locked_on_pro() {
+        let mut app = App::new();
+        app.model = 0;
+        let fable = MODELS.iter().position(|(name, _)| *name == "Fable 5.2").unwrap();
+        app.open_picker(Pick::Model, Some("why?".into()));
+        app.picker.as_mut().unwrap().selected = fable;
+        crate::plan::use_plan("pro");
+        app.picker_key(KeyCode::Enter);
+        assert!(app.picker.is_some() && app.model == 0); // still choosing, nothing picked
+        assert!(app.lines.last().unwrap().0.contains("Get Claude Max or Claude Ultra"));
+        crate::plan::use_plan("max");
+        app.picker_key(KeyCode::Enter); // goes on to the effort
+        assert_eq!(app.model, fable);
     }
 
     #[test]

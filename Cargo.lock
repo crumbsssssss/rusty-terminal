@@ -1139,15 +1139,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rusty-terminal"
-version = "1.11.3"
-dependencies = [
- "crossterm_winapi",
- "ratatui",
- "serde_json",
-]
-
-[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1546,6 +1537,15 @@ dependencies = [
  "getrandom 0.4.4",
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "velora"
+version = "2.0.0"
+dependencies = [
+ "crossterm_winapi",
+ "ratatui",
+ "serde_json",
 ]
 
 [[package]]

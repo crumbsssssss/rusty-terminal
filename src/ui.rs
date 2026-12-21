@@ -1,4 +1,4 @@
-// The look of Rusty Terminal: colours and the screen layout.
+// The look of Velora: colours and the screen layout.
 // The style follows Claude Code's terminal screen: no boxes, just text on the terminal's dark background.
 
 use ratatui::Frame;
@@ -16,6 +16,7 @@ pub const ACCENT: Color = Color::Rgb(215, 119, 87); // Claude's salmon: notices 
 pub const BLUE: Color = Color::Rgb(177, 185, 249); // highlighted words, like command names
 pub const TEXT: Color = Color::Rgb(220, 220, 220); // normal text
 pub const ERROR: Color = Color::Rgb(255, 107, 107); // errors: red bar and red text
+const GREY: Color = Color::Rgb(85, 85, 85); // a model your plan can't use
 const DIM: Color = Color::Rgb(136, 136, 136); // paths, hints, descriptions, "└"
 const COMMAND_BG: Color = Color::Rgb(55, 55, 55); // the gray band behind commands the user ran
 const SELECTED: Color = Color::Rgb(38, 79, 120); // behind the input after Ctrl+A
@@ -301,12 +302,13 @@ pub(crate) enum Click {
     Command(String),  // a command you ran earlier: type it again
     File(String),     // a place in an error, like "src/main.rs:4:20": open it in VS Code
     AskAbout(String), // the "ask Claude" line under an error: Claude explains that error
+    Mode,             // rust mode / claude mode: switch to the other one
     Update,           // the "new version is out" notice: opens the update page
 }
 
 /// Is this output line an error or a "needs more" usage message? Those get an "ask Claude" line.
 fn is_problem(text: &str, color: Color) -> bool {
-    // Not the compiler's own red lines: a failed build ends with Rusty's summary, which gets the one line.
+    // Not the compiler's own red lines: a failed build ends with Velora's summary, which gets the one line.
     color == ERROR || text.starts_with("This command needs more")
 }
 
@@ -437,7 +439,7 @@ impl App {
 
         // Header: three short info lines.
         let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
-        // What Claude used since Rusty was opened: it starts at 0 every time.
+        // What Claude used since Velora was opened: it starts at 0 every time.
         let spent = if crate::plan::ready() {
             format!(" · {} tokens · ${:.4} since opening", short_number(self.spent.0), self.spent.1)
         } else {
@@ -445,7 +447,7 @@ impl App {
         };
         let head = vec![
             Line::from(vec![
-                Span::from("Rusty Terminal").fg(TEXT).bold(),
+                Span::from("Velora").fg(TEXT).bold(),
                 Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM),
             ]),
             Line::from(format!("{} · {} mode{spent}", self.rust_version, if self.claude_mode { "claude" } else { "rust" })).fg(DIM),
@@ -455,6 +457,10 @@ impl App {
         self.logo_at = (header_height > 0).then_some((header.x, header.y));
         let text = Rect { x: header.x + self.logo_columns, width: header.width.saturating_sub(self.logo_columns), ..header };
         frame.render_widget(Paragraph::new(head), text);
+        if crate::plan::ready() && header_height > 0 {
+            let name = Rect { x: text.x + self.rust_version.chars().count() as u16 + 3, y: text.y + 1, width: 11, height: 1 };
+            self.clickable.push((name.intersection(text), Click::Mode)); // the mode's name up here too
+        }
 
         // Output, styled like Claude Code: commands on a gray band, their output under a "└".
         let width = output.width as usize;
@@ -470,7 +476,7 @@ impl App {
             } else {
                 end_problem(&mut rows, &mut click_rows, &mut problem);
             }
-            if text.starts_with("  ↑ Rusty v") {
+            if text.starts_with("  ↑ Velora v") {
                 click_rows.push((rows.len(), Click::Update));
             }
             if let Some(command) = text.strip_prefix("> ") {
@@ -503,7 +509,7 @@ impl App {
                 // Errors (unknown command, failed build): a red bar and red text.
                 push_wrapped(&mut rows, text, width, Span::from("▎ ").fg(ERROR), "  ", Style::new().fg(ERROR), (0, Style::new()));
             } else if *color == ACCENT {
-                // Notices from Rusty itself (welcome, mode changes) get Claude's salmon bar.
+                // Notices from Velora itself (welcome, mode changes) get Claude's salmon bar.
                 if let Some((_, click)) = click_in(text) {
                     click_rows.push((rows.len(), click)); // e.g. the link to Claude's plans
                 }
@@ -623,10 +629,13 @@ impl App {
                 self.clickable.retain(|(_, click)| !matches!(click, Click::ListRow(_))); // the picker covers the list
                 self.clickable.push((row, Click::PickerRow(i)));
                 let picked = i == picker.selected;
+                let locked = crate::plan::locked(name); // grey: this plan can't use it
+                let about = if locked { "locked: needs Claude Max or Ultra" } else { *about };
+                let color = |normal| if locked { GREY } else if picked { BLUE } else { normal };
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
-                    Span::from(format!("{:<4}{name:<14}", format!("{}.", i + 1))).fg(if picked { BLUE } else { TEXT }),
-                    Span::from(*about).fg(if picked { BLUE } else { DIM }),
+                    Span::from(format!("{:<4}{name:<14}", format!("{}.", i + 1))).fg(color(TEXT)),
+                    Span::from(about).fg(color(DIM)),
                 ]));
             }
             frame.render_widget(Paragraph::new(lines), popup);
@@ -758,6 +767,10 @@ impl App {
             spans.push(Span::from("  · Tab commands · PgUp/PgDn scroll · ↑/↓ history").fg(DIM));
         }
         frame.render_widget(Line::from(spans), mode);
+        if crate::plan::ready() {
+            let name = Rect { width: if self.claude_mode { 16 } else { 14 }, height: 1, ..mode }; // "  ▸▸ claude mode"
+            self.clickable.push((name.intersection(mode), Click::Mode));
+        }
         // On the right, like Claude Code: "● high · Haiku 5.5" (○ low, ◐ medium, ● higher).
         let (effort, model) = self.effort_and_model();
         if crate::plan::ready() {
@@ -925,11 +938,12 @@ mod tests {
 
     // Draws the app on a 120x34 test screen and saves it as an SVG picture.
     fn save_preview(app: &mut crate::App, name: &str) {
-        save_drawing(name, |frame| app.draw(frame));
+        let theme = app.theme.clone();
+        save_drawing(name, &theme, 9, |frame| app.draw(frame));
     }
 
-    // Draws anything on a 120x34 test screen and saves it as an SVG picture.
-    fn save_drawing(name: &str, draw: impl FnOnce(&mut Frame)) {
+    // Draws anything on a 120x34 test screen and saves it as an SVG picture, with the logo `top` pixels down.
+    fn save_drawing(name: &str, theme: &str, top: usize, draw: impl FnOnce(&mut Frame)) {
         use ratatui::style::Modifier;
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 34)).unwrap();
         terminal.draw(draw).unwrap();
@@ -962,10 +976,30 @@ mod tests {
                 }
             }
         }
+        // The logo is 2 lines tall, like in the terminal; drawn from a bigger one so it stays sharp.
+        for (i, [r, g, b, solid]) in crate::logo::pixels(theme, 72).into_iter().enumerate().filter(|(_, p)| p[3] > 0) {
+            let (x, y) = ((i % 72) as f32 / 2.0, top as f32 + (i / 72) as f32 / 2.0);
+            svg += &format!("<rect x='{x}' y='{y}' width='.5' height='.5' fill='rgb({r},{g},{b})' fill-opacity='{:.2}' shape-rendering='crispEdges'/>\n", solid as f32 / 255.0);
+        }
         svg += "</svg>\n";
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("previews");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{name}.svg")), svg).unwrap();
+    }
+
+    #[test]
+    fn clicking_the_mode_switches_it() {
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let mut app = crate::App::new();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let size = ratatui::layout::Size::new(100, 30);
+        for claude in [true, false] {
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let area = app.clickable.iter().find(|(_, click)| *click == Click::Mode).unwrap().0;
+            let click = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: area.x + 6, row: area.y, modifiers: KeyModifiers::NONE };
+            app.mouse(click, size);
+            assert_eq!(app.claude_mode, claude);
+        }
     }
 
     #[test]
@@ -1125,7 +1159,33 @@ mod tests {
         // The congratulations page, for each plan.
         for plan in ["pro", "max", "ultra"] {
             let (title, lines) = crate::plan::congrats_lines(plan);
-            save_drawing(&format!("10-congrats-{plan}"), |frame| crate::setup::draw_page(frame, 7, &title, &lines));
+            save_drawing(&format!("10-congrats-{plan}"), "claude", 18, |frame| crate::setup::draw_page(frame, 5, &title, &lines));
         }
+
+        // The update window and its changelog, with releases like GitHub's.
+        let releases: Vec<serde_json::Value> = [("99.0.0", &["Something new", "Something better"][..])].into_iter()
+            .chain(crate::commands::CHANGELOG.iter().map(|(version, notes)| (*version, *notes)))
+            .map(|(version, notes)| serde_json::json!({"tag_name": format!("v{version}"), "body": notes.iter().map(|n| format!("- {n}\n")).collect::<String>(),
+                "assets": [{"name": "Velora-Setup.exe", "size": 1_404_000, "browser_download_url": "https://x"}]}))
+            .collect();
+        let release = crate::update::for_preview(&serde_json::Value::from(releases).to_string());
+        save_drawing("12-update", "claude", 18, |frame| crate::setup::draw_page(frame, 5, "Velora update", &crate::update::choices(&release, 1)));
+        save_drawing("12-changelog", "claude", 18, |frame| crate::setup::draw_page(frame, 5, "Velora changelog", &crate::update::changelog(&release)));
+
+        // Fable on Claude Pro: grey, and it says why.
+        app.lines.clear();
+        app.say("> model", TEXT);
+        app.open_picker(crate::ask::Pick::Model, None);
+        app.picker.as_mut().unwrap().selected = 3;
+        crate::plan::use_plan("pro");
+        app.picker_key(ratatui::crossterm::event::KeyCode::Enter);
+        save_preview(&mut app, "13-fable-locked");
+        crate::plan::use_plan("max");
+
+        // The logo in every theme, big, and the program's own icon.
+        for theme in ["claude", "ocean", "matrix", "gold", "mine"] {
+            std::fs::write(format!("previews/logo-{theme}.ico"), crate::logo::ico(theme)).unwrap();
+        }
+        std::fs::write("assets/velora.ico", crate::logo::ico("claude")).unwrap();
     }
 }

@@ -1,5 +1,5 @@
-//! Updates: Rusty asks GitHub for the newest release, says when there is one, and `update` shows a
-//! page where you pick Update now or Not now. Updating downloads the new Rusty with a percent bar,
+//! Updates: Velora asks GitHub for the newest release, says when there is one, and `update` shows a
+//! page where you pick Update now or Not now. Updating downloads the new Velora with a percent bar,
 //! swaps it in and starts it again. Downloads use curl, which comes with Windows.
 
 use std::io::{self, Write};
@@ -17,7 +17,7 @@ use ratatui::widgets::{Gauge, Paragraph};
 use crate::ui::{ACCENT, BLUE, ERROR, TEXT};
 
 /// Where new versions are published (GitHub Releases).
-const REPO: &str = "crumbsssssss/rusty-terminal";
+const REPO: &str = "crumbsssssss/velora";
 const DIM: Color = Color::Rgb(136, 136, 136);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,11 +26,12 @@ pub(crate) struct Release {
     notes: Vec<String>,         // what's new, from the release's description
     url: String,                // where the new .exe downloads from
     size: u64,                  // its size in bytes, for the percent bar
+    history: Vec<(String, Vec<String>)>, // the changelog: every version and what was new in it, newest first
 }
 
 /// The newest release, once the check at start has finished (None until then, or if it failed).
 static FOUND: Mutex<Option<Release>> = Mutex::new(None);
-/// Set after an update to the new program: when Rusty closes, main starts it.
+/// Set after an update to the new program: when Velora closes, main starts it.
 static RESTART: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// "1.10.2" -> [1, 10, 2], so 1.10 counts as newer than 1.9 (comparing text would say no).
@@ -42,23 +43,35 @@ pub(crate) fn is_newer(version: &str) -> bool {
     numbers(version) > numbers(env!("CARGO_PKG_VERSION"))
 }
 
-/// Reads GitHub's answer about the latest release.
+/// A release's description as short lines, without the "- " and "**bold**" marks GitHub uses.
+fn notes(body: &str) -> Vec<String> {
+    body.lines()
+        .map(|line| line.trim().trim_start_matches("- ").replace("**", "").replace('`', "").trim().to_string())
+        .filter(|line| !line.is_empty() && !line.starts_with("Already have"))
+        .collect()
+}
+
+/// Reads GitHub's answer: the releases, newest first.
 fn parse(json: &str) -> Option<Release> {
     let json: serde_json::Value = serde_json::from_str(json).ok()?;
-    let asset = json["assets"].as_array()?.iter().find(|asset| asset["name"].as_str().is_some_and(|name| name.ends_with(".exe")))?;
+    let releases: Vec<&serde_json::Value> = json.as_array()?.iter().filter(|r| r["draft"] != true && r["prerelease"] != true).collect();
+    let version = |release: &serde_json::Value| Some(release["tag_name"].as_str()?.trim_start_matches('v').to_string());
+    let newest = releases.iter().max_by_key(|release| numbers(release["tag_name"].as_str().unwrap_or("")))?;
+    let asset = newest["assets"].as_array()?.iter().find(|asset| asset["name"].as_str().is_some_and(|name| name.ends_with(".exe")))?;
     Some(Release {
-        version: json["tag_name"].as_str()?.trim_start_matches('v').to_string(),
-        notes: json["body"].as_str().unwrap_or("").lines().map(|line| line.trim().trim_start_matches(['-', '*']).trim().to_string()).filter(|line| !line.is_empty()).take(6).collect(),
+        version: version(newest)?,
+        notes: notes(newest["body"].as_str().unwrap_or("")).into_iter().take(6).collect(),
         url: asset["browser_download_url"].as_str()?.to_string(),
         size: asset["size"].as_u64()?,
+        history: releases.iter().filter_map(|release| Some((version(release)?, notes(release["body"].as_str().unwrap_or(""))))).collect(),
     })
 }
 
 /// Asks GitHub for the newest release. Err says why it couldn't.
 pub(crate) fn latest() -> Result<Release, String> {
     let out = Command::new("curl.exe")
-        .args(["-s", "-f", "-L", "--max-time", "10", "-H", "User-Agent: rusty-terminal"])
-        .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .args(["-s", "-f", "-L", "--max-time", "10", "-H", "User-Agent: velora"])
+        .arg(format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -66,20 +79,21 @@ pub(crate) fn latest() -> Result<Release, String> {
     if !out.status.success() {
         return Err("couldn't reach GitHub (no internet, or no release yet)".into());
     }
-    parse(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "GitHub's answer had no Rusty download".into())
+    parse(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "GitHub's answer had no Velora download".into())
 }
 
-/// Starts the check in the background (so Rusty opens at once) and tidies up after an old update.
+/// Starts the check in the background (so Velora opens at once) and tidies up after an old update.
 pub(crate) fn check_in_background() {
     std::thread::spawn(|| {
         // The version an update replaced was kept next to the program; it can go now.
         if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                if entry.file_name().to_string_lossy().starts_with("rusty-terminal.updated-") {
+                if entry.file_name().to_string_lossy().starts_with("velora.updated-") {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
         }
+        crate::setup::remove_rusty(); // what the old name, Rusty Terminal, left behind
         if let Ok(release) = latest() {
             *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
         }
@@ -116,77 +130,150 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
 
-/// The update page. Returns true when Rusty was updated (then it should close and start again).
-/// The caller has already left Rusty's screen, and comes back to it afterwards.
+/// The update page. Returns true when Velora was updated (then it should close and start again).
+/// The caller has already left Velora's screen, and comes back to it afterwards.
 pub(crate) fn run(theme: &str, release: &Release, demo: bool) -> io::Result<bool> {
     let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
-    let size = 3 * height as usize;
+    let size = 2 * height as usize;
     let columns = size.div_ceil(width as usize) as u16 + 1;
-    let picture = crate::logo::sixel(theme, size);
+    let picture = crate::logo::sixel(theme, size, height as usize);
     let mut terminal = ratatui::init();
     let result = pages(&mut terminal, &picture, columns, release, demo);
     ratatui::restore();
     result
 }
 
-fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, release: &Release, demo: bool) -> io::Result<bool> {
-    // 1. Ask: Update now or Not now (Up/Down and Enter, Y or N, or click).
-    let mut choice = 0;
-    let mut drawn = false;
-    let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+const OPTIONS: [&str; 3] = ["Update now", "See the changelog", "Not now"];
+
+/// The first page: the new version, what's new in it, and the options.
+pub(crate) fn choices(release: &Release, choice: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::from(vec![
+            Span::from("  A new version is out: ").fg(TEXT),
+            Span::from(format!("v{}", release.version)).fg(ACCENT).bold(),
+            Span::from(format!("  ({} download)", megabytes(release.size))).fg(DIM),
+        ]),
+        Line::from(""),
+    ];
+    if !release.notes.is_empty() {
+        lines.push(Line::from("  What's new:").fg(ACCENT).bold());
+        lines.extend(release.notes.iter().map(|note| Line::from(format!("    • {note}")).fg(DIM)));
+        lines.push(Line::from(""));
+    }
+    for (i, option) in OPTIONS.iter().enumerate() {
+        lines.push(if i == choice {
+            Line::from(vec![Span::from("  › ").fg(BLUE).bold(), Span::from(*option).fg(BLUE).bold()])
+        } else {
+            Line::from(format!("    {option}")).fg(TEXT)
+        });
+    }
+    lines.extend([Line::from(""), Line::from("  ↑↓ pick   Enter choose   Y update   C changelog   N or Esc not now").fg(DIM)]);
+    lines
+}
+
+/// The changelog page: every version on GitHub, newest first, with yours marked.
+pub(crate) fn changelog(release: &Release) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (version, notes) in &release.history {
+        let mark = match numbers(version).cmp(&numbers(env!("CARGO_PKG_VERSION"))) {
+            std::cmp::Ordering::Greater => "  new",
+            std::cmp::Ordering::Equal => "  you have this one",
+            std::cmp::Ordering::Less => "",
+        };
+        lines.push(Line::from(vec![Span::from(format!("  v{version}")).fg(BLUE).bold(), Span::from(mark).fg(ACCENT)]));
+        lines.extend(notes.iter().map(|note| Line::from(format!("    • {note}")).fg(TEXT)));
+        lines.push(Line::from(""));
+    }
+    lines
+}
+
+/// Shows the changelog until Esc or Enter; ↑↓, PgUp/PgDn and the wheel scroll it.
+fn show_changelog(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, release: &Release) -> io::Result<()> {
+    let text = Paragraph::new(changelog(release)).wrap(ratatui::widgets::Wrap { trim: false });
+    let (mut scroll, mut drawn) = (0u16, false);
     loop {
+        let mut last = 0; // how far it can scroll
         terminal.draw(|frame| {
-            header(frame, columns, "Rusty Terminal update");
-            let mut lines = vec![
-                Line::from(vec![
-                    Span::from("  A new version is out: ").fg(TEXT),
-                    Span::from(format!("v{}", release.version)).fg(ACCENT).bold(),
-                    Span::from(format!("  ({} download)", megabytes(release.size))).fg(DIM),
-                ]),
-                Line::from(""),
-            ];
-            if !release.notes.is_empty() {
-                lines.push(Line::from("  What's new:").fg(ACCENT).bold());
-                lines.extend(release.notes.iter().map(|note| Line::from(format!("    • {note}")).fg(DIM)));
-                lines.push(Line::from(""));
-            }
-            for (i, option) in ["Update now", "Not now"].iter().enumerate() {
-                lines.push(if i == choice {
-                    Line::from(vec![Span::from("  › ").fg(BLUE).bold(), Span::from(*option).fg(BLUE).bold()])
-                } else {
-                    Line::from(format!("    {option}")).fg(TEXT)
-                });
-            }
-            lines.extend([Line::from(""), Line::from("  ↑↓ pick   Enter choose   Y update   N or Esc not now").fg(DIM)]);
+            header(frame, columns, "Velora changelog");
             let area = frame.area();
-            frame.render_widget(Paragraph::new(lines), Rect { y: 4, height: area.height.saturating_sub(4), ..area });
+            let room = Rect { y: 4, height: area.height.saturating_sub(6), ..area };
+            last = (text.line_count(room.width) as u16).saturating_sub(room.height);
+            scroll = scroll.min(last);
+            frame.render_widget(text.clone().scroll((scroll, 0)), room.intersection(area));
+            let hint = Rect { y: area.height.saturating_sub(1), height: 1, ..area };
+            frame.render_widget(Line::from("  ↑↓ scroll   Esc back").fg(DIM), hint.intersection(area));
         })?;
         if !drawn {
             draw_logo(picture)?;
             drawn = true;
         }
-        let options_row = 4 + 2 + if release.notes.is_empty() { 0 } else { release.notes.len() as u16 + 2 };
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
-                KeyCode::Up | KeyCode::Down | KeyCode::Tab => choice = 1 - choice,
-                KeyCode::Enter if choice == 0 => break,
-                KeyCode::Char('y' | 'Y') => break,
-                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n' | 'N') => return Ok(false),
+                KeyCode::Up => scroll = scroll.saturating_sub(1),
+                KeyCode::Down => scroll = (scroll + 1).min(last),
+                KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+                KeyCode::PageDown => scroll = (scroll + 10).min(last),
+                KeyCode::Esc | KeyCode::Enter => return Ok(()),
                 _ => {}
             },
-            Event::Mouse(mouse) if matches!(mouse.kind, event::MouseEventKind::Down(_)) => match mouse.row.checked_sub(options_row) {
-                Some(0) => break,
-                Some(1) => return Ok(false),
+            Event::Mouse(mouse) => match mouse.kind {
+                event::MouseEventKind::ScrollUp => scroll = scroll.saturating_sub(3),
+                event::MouseEventKind::ScrollDown => scroll = (scroll + 3).min(last),
                 _ => {}
             },
             Event::Resize(..) => drawn = false,
             _ => {}
         }
     }
+}
+
+fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, release: &Release, demo: bool) -> io::Result<bool> {
+    // 1. Ask: Update now, See the changelog or Not now (Up/Down and Enter, a letter, or click).
+    let mut choice = 0;
+    let mut drawn = false;
+    let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
+    loop {
+        terminal.draw(|frame| {
+            header(frame, columns, "Velora update");
+            let area = frame.area();
+            frame.render_widget(Paragraph::new(choices(release, choice)), Rect { y: 4, height: area.height.saturating_sub(4), ..area });
+        })?;
+        if !drawn {
+            draw_logo(picture)?;
+            drawn = true;
+        }
+        let options_row = 4 + 2 + if release.notes.is_empty() { 0 } else { release.notes.len() as u16 + 2 };
+        let mut picked = None;
+        match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
+                KeyCode::Up => choice = (choice + OPTIONS.len() - 1) % OPTIONS.len(),
+                KeyCode::Down | KeyCode::Tab => choice = (choice + 1) % OPTIONS.len(),
+                KeyCode::Enter => picked = Some(choice),
+                KeyCode::Char('y' | 'Y') => picked = Some(0),
+                KeyCode::Char('c' | 'C') => picked = Some(1),
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => picked = Some(2),
+                _ => {}
+            },
+            Event::Mouse(mouse) if matches!(mouse.kind, event::MouseEventKind::Down(_)) => {
+                picked = mouse.row.checked_sub(options_row).map(usize::from).filter(|row| *row < OPTIONS.len());
+            }
+            Event::Resize(..) => drawn = false,
+            _ => {}
+        }
+        match picked {
+            Some(0) => break,
+            Some(1) => {
+                show_changelog(terminal, picture, columns, release)?;
+                drawn = false;
+            }
+            Some(_) => return Ok(false),
+            None => {}
+        }
+    }
     let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
 
     // 2. Download it with a percent bar. curl writes the file; we watch it grow.
-    let download = std::env::temp_dir().join(format!("rusty-terminal-{}.exe", release.version));
+    let download = std::env::temp_dir().join(format!("velora-{}.exe", release.version));
     let _ = std::fs::remove_file(&download);
     let mut curl = Command::new("curl.exe")
         .args(["-s", "-f", "-L", "-o"])
@@ -198,7 +285,7 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
         .spawn()?;
     let progress = |terminal: &mut ratatui::DefaultTerminal, got: u64, message: &str, color: Color| {
         terminal.draw(|frame| {
-            header(frame, columns, "Rusty Terminal update");
+            header(frame, columns, "Velora update");
             let area = frame.area();
             let ratio = (got as f64 / release.size.max(1) as f64).min(1.0);
             let title = Line::from(format!("  Downloading v{}…", release.version)).fg(TEXT);
@@ -250,11 +337,11 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
     //    one steps aside (it is deleted next time) and the new one takes its name.
     let exe = std::env::current_exe()?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let aside = exe.with_file_name(format!("rusty-terminal.updated-{stamp}.exe"));
+    let aside = exe.with_file_name(format!("velora.updated-{stamp}.exe"));
     std::fs::rename(&exe, &aside)?;
     if let Err(e) = std::fs::copy(&download, &exe) {
         let _ = std::fs::rename(&aside, &exe); // put the old one back
-        progress(terminal, got, &format!("Couldn't install it: {e}. Rusty wasn't changed. (Enter)"), ERROR)?;
+        progress(terminal, got, &format!("Couldn't install it: {e}. Velora wasn't changed. (Enter)"), ERROR)?;
         wait_for_enter()?;
         return Ok(false);
     }
@@ -276,7 +363,7 @@ fn wait_for_enter() -> io::Result<()> {
     }
 }
 
-/// `rusty-terminal --update-demo`: the update page with the real download, without installing it.
+/// `velora --update-demo`: the update page with the real download, without installing it.
 pub(crate) fn demo() -> io::Result<()> {
     match latest() {
         Ok(mut release) => {
@@ -289,6 +376,11 @@ pub(crate) fn demo() -> io::Result<()> {
             Ok(())
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn for_preview(releases: &str) -> Release {
+    parse(releases).unwrap()
 }
 
 #[cfg(test)]
@@ -305,13 +397,18 @@ mod tests {
 
     #[test]
     fn reads_githubs_answer() {
-        let json = r#"{"tag_name":"v1.7.0","body":"- Updates\r\n- A percent bar","assets":[
-            {"name":"notes.txt","size":5,"browser_download_url":"https://x/notes.txt"},
-            {"name":"Rusty-Terminal-Setup.exe","size":1234,"browser_download_url":"https://x/Rusty.exe"}]}"#;
+        let json = r#"[
+            {"tag_name":"v2.1.0","draft":true,"assets":[]},
+            {"tag_name":"v2.0.0","body":"- **Updates:** type `update`\r\n- A percent bar\n\nAlready have Velora? x","assets":[
+                {"name":"notes.txt","size":5,"browser_download_url":"https://x/notes.txt"},
+                {"name":"Velora-Setup.exe","size":1234,"browser_download_url":"https://x/Velora.exe"}]},
+            {"tag_name":"v1.7.0","body":"- Older","assets":[]}]"#;
         let release = parse(json).unwrap();
-        assert_eq!(release.version, "1.7.0");
-        assert_eq!(release.notes, ["Updates", "A percent bar"]);
-        assert_eq!((release.url.as_str(), release.size), ("https://x/Rusty.exe", 1234));
-        assert_eq!(parse(r#"{"tag_name":"v1","assets":[]}"#), None);
+        assert_eq!(release.version, "2.0.0");
+        assert_eq!(release.notes, ["Updates: type update", "A percent bar"]);
+        assert_eq!((release.url.as_str(), release.size), ("https://x/Velora.exe", 1234));
+        assert_eq!(release.history.iter().map(|(version, _)| version.as_str()).collect::<Vec<_>>(), ["2.0.0", "1.7.0"]);
+        assert_eq!(parse(r#"[{"tag_name":"v1","assets":[]}]"#), None);
+        assert_eq!(parse("[]"), None);
     }
 }

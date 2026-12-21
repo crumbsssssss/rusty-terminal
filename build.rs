@@ -1,16 +1,16 @@
-//! Puts Rusty's logo (assets/rusty.ico) inside the .exe, so Explorer and the desktop show it.
+//! Puts Velora's logo (assets/velora.ico) inside the .exe, so Explorer and the desktop show it.
 //! Windows keeps icons in a "resource" (.res) file that the linker adds to the program; this writes
 //! one by hand, so no extra tools are needed.
 
 use std::path::PathBuf;
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/rusty.ico");
+    println!("cargo:rerun-if-changed=assets/velora.ico");
     // Only Windows programs made with Microsoft's linker take a .res file like this.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
-    let ico = std::fs::read("assets/rusty.ico").expect("assets/rusty.ico is missing");
+    let ico = std::fs::read("assets/velora.ico").expect("assets/velora.ico is missing");
     let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
 
     let mut res = Vec::new();
@@ -26,7 +26,7 @@ fn main() {
     }
     resource(&mut res, 14, 1, 0x1030, &group); // 14 = the group icon, number 1: the program's icon
 
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("rusty.res");
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("velora.res");
     std::fs::write(&out, res).unwrap();
     println!("cargo:rustc-link-arg-bins={}", out.display());
 }

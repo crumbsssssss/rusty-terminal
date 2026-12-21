@@ -1,5 +1,5 @@
-//! Claude asks before it changes anything. Claude Code sends Rusty a "can_use_tool" request
-//! (because ask runs it with --permission-prompt-tool stdio); Rusty shows a card with the change,
+//! Claude asks before it changes anything. Claude Code sends Velora a "can_use_tool" request
+//! (because ask runs it with --permission-prompt-tool stdio); Velora shows a card with the change,
 //! and your Yes or No goes back to Claude.
 
 use ratatui::crossterm::event::KeyCode;

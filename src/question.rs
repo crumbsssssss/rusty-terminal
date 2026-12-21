@@ -1,5 +1,5 @@
 //! Claude can ask you back. When an answer ends with a "❓" question line and numbered choices,
-//! Rusty turns it into a card like Claude Code's: pick with ↑/↓, a number or a click, and your
+//! Velora turns it into a card like Claude Code's: pick with ↑/↓, a number or a click, and your
 //! pick goes back to Claude in the same chat.
 
 use ratatui::crossterm::event::KeyCode;

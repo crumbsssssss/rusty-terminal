@@ -1,4 +1,4 @@
-// What Rusty Terminal's commands do: parsing what you type, running it,
+// What Velora's commands do: parsing what you type, running it,
 // Claude mode, and the /rust hook.
 
 use std::io;
@@ -47,16 +47,16 @@ const PROGRAMS: [(&str, &str, Option<&str>); 21] = [
     ("pwd", "(Get-Location).Path", None),
 ];
 
-/// Every Rusty command for the suggestion list: (name, what to type after it, what it does).
+/// Every Velora command for the suggestion list: (name, what to type after it, what it does).
 /// Words in CAPITALS are what you fill in, e.g. new NAME means type new hello.
 pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("help", "", "Show all the commands"),
     ("clear", "", "Clear the screen"),
-    ("exit", "", "Close Rusty Terminal"),
-    ("quit", "", "Close Rusty Terminal"),
+    ("exit", "", "Close Velora"),
+    ("quit", "", "Close Velora"),
     ("book", "", "Open your Rust Academy book"),
     ("claude", "", "Open Claude Code here (type rust there to come back)"),
-    ("remote", "on/off", "Use Claude from your phone or claude.ai (Rusty stays open)"),
+    ("remote", "on/off", "Use Claude from your phone or claude.ai (Velora stays open)"),
     ("claudemode", "", "Same as claude"),
     ("rust", "", "Come back to rust mode"),
     ("cd", "FOLDER", "Go into a folder (cd .. goes back up)"),
@@ -88,11 +88,12 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("usage", "", "Show your 5-hour and weekly Claude limits"),
     ("theme", "NAME", "Change the colours (type theme to see them all)"),
     ("color", "NAME #HEX", "Pick your own colours, the logo too (theme mine)"),
+    ("logo", "PICTURE", "Use any picture as the logo (logo reset for the V)"),
     ("share", "", "Zip your project to send to a friend (without target)"),
-    ("github", "", "Open Rusty's open-source code on GitHub"),
+    ("github", "", "Open Velora's open-source code on GitHub"),
     ("changelog", "", "What is new in each version"),
-    ("credits", "", "Who made Rusty Terminal"),
-    ("update", "", "Get the newest version of Rusty"),
+    ("credits", "", "Who made Velora"),
+    ("update", "", "Get the newest version of Velora"),
     ("guide", "", "Show the first-time guide again"),
     ("why", "", "Claude explains your last error simply, without fixing it for you"),
     ("newchat", "", "Start a new chat with Claude (it forgets the old one)"),
@@ -100,7 +101,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("fastmode", "on/off", "Turn fast mode on or off"),
     ("notes", "", "Open NOTES.md in Notepad to plan your project"),
     ("note", "TEXT", "Add a line to NOTES.md"),
-    // The real Rust tools, typed in full. These are not Rusty shortcuts: they run as normal shell commands.
+    // The real Rust tools, typed in full. These are not Velora shortcuts: they run as normal shell commands.
     ("cargo", "", "Rust's build tool (shows its help)"),
     ("cargo new", "NAME", "Make a new project in a new folder"),
     ("cargo init", "", "Make a project in this folder"),
@@ -252,11 +253,12 @@ pub(crate) const HELP: &[&str] = &[
     "  ask QUESTION      ask Claude; it sees your screen, files and notes, and remembers the chat",
     "  theme NAME        change the colours (type theme to see them all)",
     "  color NAME #HEX   pick your own colours, the logo too (color shows them all)",
+    "  logo PICTURE      use any picture as the logo; logo reset brings the V back",
     "  share             zip your project for a friend (without the big target folder)",
-    "  github            open Rusty's open-source code on GitHub",
+    "  github            open Velora's open-source code on GitHub",
     "  changelog         what is new in each version",
-    "  credits           who made Rusty Terminal",
-    "  update            get the newest version of Rusty",
+    "  credits           who made Velora",
+    "  update            get the newest version of Velora",
     "  guide             show the first-time guide again",
     "  why               Claude explains your last error in simple words (you fix it)",
     "  newchat           start a new chat (Claude forgets the old one)",
@@ -286,6 +288,7 @@ pub(crate) enum Action {
     NewChat,
     Theme(String),
     Color(String), // "", "reset" or "NAME #HEX"
+    Logo(String), // "", "reset" or a picture file
     Share,
     GitHub,
     Why,
@@ -300,7 +303,7 @@ pub(crate) enum Action {
     Claude,
     Rust,
     Book,
-    /// askclaude: a question for Claude, answered in Rusty's output.
+    /// askclaude: a question for Claude, answered in Velora's output.
     Ask(String),
     /// model / effort: choose what ask uses.
     Model,
@@ -346,6 +349,7 @@ pub(crate) fn parse(input: &str) -> Action {
         "update" | "upgrade" => return Action::Update,
         "theme" => return Action::Theme(arg.to_lowercase()),
         "color" | "colour" | "colors" | "colours" => return Action::Color(arg.to_lowercase()),
+        "logo" => return Action::Logo(arg.trim_matches('"').to_string()),
         "share" => return Action::Share,
         "github" | "source" | "sourcecode" => return Action::GitHub,
         "ultracode" | "fastmode" | "fast" => {
@@ -368,7 +372,7 @@ pub(crate) fn parse(input: &str) -> Action {
         Some((_, _, Some(usage))) if arg.is_empty() => Action::Usage(usage),
         Some((_, program, _)) if arg.is_empty() => Action::Shell(program.to_string()),
         Some((_, program, _)) => Action::Shell(format!("{program} {arg}")),
-        // With a "/" it was meant as a Rusty command; without one it's a normal shell line like `dir`.
+        // With a "/" it was meant as a Velora command; without one it's a normal shell line like `dir`.
         None if word.starts_with('/') => Action::Unknown(word.to_string()),
         None => Action::Shell(input.to_string()),
     }
@@ -424,7 +428,7 @@ fn append_note(path: &Path, text: &str) -> io::Result<()> {
     writeln!(file, "{}- {text}", if needs_newline { "\n" } else { "" })
 }
 
-/// Rusty Terminal's own folder, where the log for Claude and the /rust flag live.
+/// Velora's own folder, where the log for Claude and the /rust flag live.
 /// Is Claude Code on this computer? (claude.exe in the usual place or on the PATH.)
 /// The "color" list: each of your colours, written in that colour (too-dark ones in gray, to stay readable).
 pub(crate) fn color_lines() -> Vec<(String, Color)> {
@@ -467,7 +471,7 @@ impl App {
     /// The first-time guide: how to start with Rust here, and how Claude can help.
     pub(crate) fn guide(&mut self) {
         let lines = [
-            "Welcome to Rusty Terminal, a terminal made for learning Rust!",
+            "Welcome to Velora, a terminal made for learning Rust!",
             "",
             "Make your first Rust program in 3 steps:",
             "  1. new hello    makes a project called hello",
@@ -484,54 +488,55 @@ impl App {
             self.say("  ask (question)   ask anything, e.g. ask what is a Vec?", ACCENT);
             self.say("  why              Claude explains your last error simply", ACCENT);
             self.say("  Ask Claude about this   click it under any error", ACCENT);
-            self.say("  claude           open Claude Code itself (type rusty to come back)", ACCENT);
+            self.say("  claude           open Claude Code itself (type velora to come back)", ACCENT);
         } else {
             self.say("Claude Code isn't on this computer. If you have Claude Pro, install Claude Code", ACCENT);
-            self.say("and Rusty will use it to help you with Rust: ask, why, and Ask Claude under errors.", ACCENT);
+            self.say("and Velora will use it to help you with Rust: ask, why, and Ask Claude under errors.", ACCENT);
         }
         self.say("", ACCENT);
         self.say("Type guide to see this again, or help for every command.", ACCENT);
     }
 }
 
-/// Notes one line about the screen in rusty-log.txt (it is replaced each time), to help fix problems.
+/// Notes one line about the screen in velora-log.txt (it is replaced each time), to help fix problems.
 pub(crate) fn log(line: &str) {
     let _ = std::fs::create_dir_all(data_dir());
-    let _ = std::fs::write(data_dir().join("rusty-log.txt"), format!("{line}\n"));
+    let _ = std::fs::write(data_dir().join("velora-log.txt"), format!("{line}\n"));
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 26] = [
-    ("1.11.3", &["Other apps (like Chrome) no longer end up under Rusty's taskbar icon", "The taskbar shows your own logo colours with theme mine"]),
-    ("1.11.2", &["rust mode and claude mode have their own colours", "The top shows the tokens and money used since you opened Rusty", "An answer's price no longer includes the older questions in the chat"]),
+pub(crate) const CHANGELOG: [(&str, &[&str]); 27] = [
+    ("2.0.0", &["Rusty Terminal is now called Velora, with a new V logo", "logo: use any picture as the logo", "The update window can show the whole changelog", "Click rust mode or claude mode to switch", "Fable models are grey and locked on Claude Pro (they need Max or Ultra)"]),
+    ("1.11.3", &["Other apps (like Chrome) no longer end up under Velora's taskbar icon", "The taskbar shows your own logo colours with theme mine"]),
+    ("1.11.2", &["rust mode and claude mode have their own colours", "The top shows the tokens and money used since you opened Velora", "An answer's price no longer includes the older questions in the chat"]),
     ("1.11.1", &["Opus 5.6 and Sonnet 5.6 replace Opus 5.5 and Sonnet 5.5"]),
     ("1.11.0", &["Shift+Tab switches to claude mode: just type to talk to Claude", "Sonnet 5.6 and Opus 5.6, and Other models with all the older ones"]),
     ("1.10.4", &["remote works again after its session was deleted"]),
     ("1.10.3", &["Long typing wraps onto more lines, so you see all of it"]),
     ("1.10.2", &["The model list goes from Haiku to Fable"]),
-    ("1.10.1", &["github: opens Rusty's open-source code on GitHub (the link is in credits too)"]),
+    ("1.10.1", &["github: opens Velora's open-source code on GitHub (the link is in credits too)"]),
     ("1.10.0", &["theme mine: pick your own hex colours, the logo too (type color)", "share: zip your project onto the Desktop for a friend"]),
     ("1.9.2", &["Click a file or folder Claude names to open it (VS Code, or File Explorer)", "Click a web link to open it in your browser"]),
-    ("1.9.1", &["remote now runs in the background: you stay in Rusty", "remote off stops it"]),
-    ("1.9.0", &["Claude can make and change files for your project: you approve or deny each change", "remote: carry on with Claude from your phone or claude.ai", "Rusty finds your Claude plan and congratulates you on Pro, Max or Ultra", "Claude's commands are hidden if you don't have Claude Code and a paid plan"]),
+    ("1.9.1", &["remote now runs in the background: you stay in Velora", "remote off stops it"]),
+    ("1.9.0", &["Claude can make and change files for your project: you approve or deny each change", "remote: carry on with Claude from your phone or claude.ai", "Velora finds your Claude plan and congratulates you on Pro, Max or Ultra", "Claude's commands are hidden if you don't have Claude Code and a paid plan"]),
     ("1.8.1", &["The question card's title is just \"Claude asks\""]),
     ("1.8.0", &["Claude can ask you back: its question shows as a card like Claude Code's", "Pick with the arrows, a number or a click, or type your own answer"]),
-    ("1.7.2", &["update now always means Rusty's updater; type cargo update for newer crates"]),
-    ("1.7.1", &["Rusty is on GitHub under the MIT license", "No more folders that only work on Crumbs' computer"]),
-    ("1.7.0", &["Updates: Rusty tells you when a new version is out", "Type update (or click the notice), pick Update now or Not now, and watch the percent bar"]),
-    ("1.6.1", &["Rusty Terminal Setup.exe: send it to friends, double-click it, and it installs everything", "The program file shows Rusty's logo"]),
-    ("1.6.0", &["Setup page (rusty-terminal --setup): shortcuts, profile, and finds Rust and Claude Code", "Rusty is in Windows Installed apps, with its own uninstall page", "Own taskbar button with the logo, in your theme's colours", "changelog and credits commands"]),
-    ("1.5", &["The >_ logo as a real picture at the top, sized to your font", "Desktop and Start menu shortcuts whose icon follows the theme", "The tab is called Rusty, and the gear emoji is gone", "Scrollbar and mouse wheel in the command list", "A first-time guide (type guide to see it again)"]),
+    ("1.7.2", &["update now always means Velora's updater; type cargo update for newer crates"]),
+    ("1.7.1", &["Velora is on GitHub under the MIT license", "No more folders that only work on Crumbs' computer"]),
+    ("1.7.0", &["Updates: Velora tells you when a new version is out", "Type update (or click the notice), pick Update now or Not now, and watch the percent bar"]),
+    ("1.6.1", &["Velora-Setup.exe: send it to friends, double-click it, and it installs everything", "The program file shows Velora's logo"]),
+    ("1.6.0", &["Setup page (velora --setup): shortcuts, profile, and finds Rust and Claude Code", "Velora is in Windows Installed apps, with its own uninstall page", "Own taskbar button with the logo, in your theme's colours", "changelog and credits commands"]),
+    ("1.5", &["The >_ logo as a real picture at the top, sized to your font", "Desktop and Start menu shortcuts whose icon follows the theme", "The tab is called Velora, and the gear emoji is gone", "Scrollbar and mouse wheel in the command list", "A first-time guide (type guide to see it again)"]),
     ("1.4", &["15 themes: claude, rust, ocean, light, dark, forest, grape, matrix, sunset, midnight, coffee, candy, neon, gold, snow", "The window's edges take the theme's colour"]),
     ("1.3.6", &["Ask Claude about this under every error"]),
     ("1.3.4", &["Themes, Ctrl+R history search, and click an error's --> line to open the file in VS Code"]),
     ("1.3", &["Click everything: commands, lists, the input and the model and effort", "why: Claude explains your last error simply", "Claude's star spinner, smoother"]),
     ("1.2", &["Red errors with an x, did-you-mean, simpler syntax", "ultracode and fastmode, usage with your 5-hour and weekly limits", "ask remembers your model, effort and the chat"]),
-    ("1.0", &["Rusty Terminal: a terminal for learning Rust, with Claude to help"]),
+    ("1.0", &["Velora: a terminal for learning Rust, with Claude to help"]),
 ];
 
 pub(crate) fn data_dir() -> PathBuf {
-    home().join(".rusty-terminal")
+    home().join(".velora")
 }
 
 impl App {
@@ -564,7 +569,7 @@ impl App {
             Action::Why => self.ask_claude(WHY),
             Action::Guide => self.guide(),
             Action::Changelog => {
-                self.say("What's new in Rusty Terminal (newest first):", ACCENT);
+                self.say("What's new in Velora (newest first):", ACCENT);
                 for (version, changes) in CHANGELOG {
                     self.say(&format!("v{version}"), BLUE);
                     changes.iter().for_each(|change| self.say(&format!("  • {change}"), Color::White));
@@ -591,10 +596,10 @@ impl App {
                 }
             }
             Action::Credits => {
-                self.say(concat!("Rusty Terminal v", env!("CARGO_PKG_VERSION")), ACCENT);
+                self.say(concat!("Velora v", env!("CARGO_PKG_VERSION")), ACCENT);
                 self.say("Made by Crumbs, who built everything.", ACCENT);
                 self.say("A terminal for learning Rust, with Claude to help when you get stuck.", ACCENT);
-                self.say("Open source on GitHub: https://github.com/crumbsssssss/rusty-terminal", ACCENT);
+                self.say("Open source on GitHub: https://github.com/crumbsssssss/velora", ACCENT);
             }
             Action::Theme(name) => match crate::ui::THEMES.iter().find(|(theme, _)| *theme == name) {
                 Some((theme, _)) => {
@@ -636,12 +641,13 @@ impl App {
                     _ => self.say("Use it like this: color accent #ff8800 (type color to see every name)", ACCENT),
                 }
             }
+            Action::Logo(file) => self.change_logo(&file),
             Action::Share => self.share(),
             Action::GitHub => {
                 // Windows' own way to open a link in your usual browser.
-                let link = concat!("https://github.com/", "crumbsssssss/rusty-terminal");
+                let link = concat!("https://github.com/", "crumbsssssss/velora");
                 match Command::new("rundll32").args(["url.dll,FileProtocolHandler", link]).spawn() {
-                    Ok(_) => self.say(&format!("Opening {link} in your browser… Rusty is open source (MIT licence)."), ACCENT),
+                    Ok(_) => self.say(&format!("Opening {link} in your browser… Velora is open source (MIT licence)."), ACCENT),
                     Err(e) => self.say(&format!("x Could not open the link: {e}"), ERROR),
                 }
             }
@@ -729,16 +735,53 @@ impl App {
     }
 
     /// Claude mode: Claude Code (with all its own commands) takes over this window.
-    /// Typing rusty (or /exit) in Claude brings Rusty Terminal back.
+    /// Typing velora (or /exit) in Claude brings Velora back.
     /// Switches to a theme: the screen, the window, the logo, the icons and the taskbar button.
     fn use_theme(&mut self, theme: &str) {
         self.theme = theme.to_string();
         crate::ui::window_background(theme);
-        let icon = crate::logo::update_icons(theme, false); // the icon and shortcuts follow the theme
-        crate::taskbar::apply(&icon); // and the taskbar button
-        self.logo_dirty = true;
+        self.show_logo();
         let _ = std::fs::create_dir_all(data_dir());
         let _ = std::fs::write(data_dir().join("theme.txt"), theme);
+    }
+
+    /// Puts a changed logo everywhere: the screen, the icon, the shortcuts and the taskbar button.
+    fn show_logo(&mut self) {
+        let icon = crate::logo::update_icons(&self.theme, false);
+        crate::taskbar::apply(&icon);
+        self.logo_cache.1.clear(); // make the picture again
+        self.logo_dirty = true;
+    }
+
+    /// logo: any picture as the logo, or reset for Velora's V.
+    fn change_logo(&mut self, file: &str) {
+        match file {
+            "" => {
+                self.say("Type logo and a picture file, e.g. logo C:\\Pictures\\cat.png (or drag the file in).", ACCENT);
+                self.say("logo reset brings Velora's V back. Its colours: theme mine, then color logo #HEX and color mark #HEX.", ACCENT);
+            }
+            "reset" => {
+                crate::logo::use_default();
+                self.show_logo();
+                self.say("The logo is Velora's V again.", ACCENT);
+            }
+            _ => {
+                let path = match file.strip_prefix('~') {
+                    Some(rest) => home().join(rest.trim_start_matches(['\\', '/'])),
+                    None => std::path::absolute(file).unwrap_or_else(|_| file.into()),
+                };
+                if !path.is_file() {
+                    return self.say(&format!("x There's no file {}", path.display()), ERROR);
+                }
+                match crate::logo::use_picture(&path) {
+                    Ok(()) => {
+                        self.show_logo();
+                        self.say("That's your logo now: here, on the desktop and in the taskbar. logo reset brings the V back.", ACCENT);
+                    }
+                    Err(why) => self.say(&format!("x Could not use it: {why}"), ERROR),
+                }
+            }
+        }
     }
 
     /// share: zips this project onto your Desktop, without target (big, and rebuilt anyway) and .git.
@@ -771,12 +814,12 @@ impl App {
         }
     }
 
-    /// Back into Rusty's screen after a full-window page (an update, the congratulations).
+    /// Back into Velora's screen after a full-window page (an update, the congratulations).
     pub(crate) fn come_back(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
         *terminal = ratatui::init();
         let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
         crate::ui::window_background(&self.theme);
-        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Rusty"));
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora"));
         self.logo_dirty = true;
         terminal.clear()
     }
@@ -794,10 +837,10 @@ impl App {
         std::fs::write(&log, text)?;
 
         let note = format!(
-            "The user switched here from Rusty Terminal, their Rust terminal app (\"rust mode\"). Everything it \
+            "The user switched here from Velora, their Rust terminal app (\"rust mode\"). Everything it \
              showed this session (their commands and output, including compiler errors) is in {}. Read that \
              file when they ask about what happened there. They are learning Rust: explain simply. To go back to rust mode \
-             they type rusty or /rusty (or /exit).",
+             they type velora or /velora (or /exit).",
             log.display()
         );
         // A hook that runs this same program when a prompt is sent: on rust it drops a flag file.
@@ -819,7 +862,7 @@ impl App {
         let folder = claude_dir()?;
         // Say why when it isn't the current folder: Claude can't remember trusting the home folder.
         let why = if std::env::current_dir().ok() == Some(folder.clone()) { "" } else { " (not home, so Claude remembers you trust it)" };
-        println!("Claude mode in {}{why}. All of Claude's commands work here. Type rusty to go back.\n", folder.display());
+        println!("Claude mode in {}{why}. All of Claude's commands work here. Type velora to go back.\n", folder.display());
         let start = |program: &Path| {
             Command::new(program)
                 .current_dir(&folder)
@@ -836,7 +879,7 @@ impl App {
         let result = start("claude".as_ref())
             .or_else(|e| if local.exists() { start(&local) } else { Err(e) })
             .and_then(|mut claude| loop {
-                // Wait for Claude to exit by itself (/exit), or close it when rusty was typed.
+                // Wait for Claude to exit by itself (/exit), or close it when velora was typed.
                 if claude.try_wait()?.is_some() {
                     return Ok(());
                 }
@@ -854,7 +897,7 @@ impl App {
         *terminal = ratatui::init();
         let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
         crate::ui::window_background(&self.theme);
-        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Rusty"));
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora"));
         self.logo_dirty = true; // the screen was cleared, so the logo picture too
         terminal.clear()?;
         // Throw away keys pressed while Claude was closing, so they don't land in the input box.
@@ -918,7 +961,7 @@ pub(crate) fn status_line() -> io::Result<()> {
     let mut text = String::new();
     io::Read::read_to_string(&mut io::stdin(), &mut text)?;
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let mut line = String::from("Rusty Terminal · type rusty to go back");
+    let mut line = String::from("Velora · type velora to go back");
     let window = &json["context_window"];
     if let (Some(input), Some(output)) = (window["total_input_tokens"].as_u64(), window["total_output_tokens"].as_u64()) {
         line += &format!(" · {} tokens", input + output);
@@ -940,7 +983,7 @@ pub(crate) fn status_line() -> io::Result<()> {
 }
 
 /// Run by Claude Code's hook (see open_claude) each time a prompt is sent in Claude mode.
-/// On rust it leaves a flag for Rusty Terminal and blocks the prompt (exit code 2), so no message reaches Claude.
+/// On rust it leaves a flag for Velora and blocks the prompt (exit code 2), so no message reaches Claude.
 pub(crate) fn rust_hook() -> io::Result<()> {
     let mut json = String::new();
     io::Read::read_to_string(&mut io::stdin(), &mut json)?;
@@ -965,7 +1008,7 @@ fn prompt_is_rust(json: &str) -> bool {
     // A typed newline or tab arrives as \n or \t inside the JSON.
     let prompt = prompt.replace("\\n", " ").replace("\\r", " ").replace("\\t", " ");
     let prompt = prompt.trim();
-    ["rust", "/rust", "rusty", "/rusty"].contains(&prompt) || prompt.starts_with("/rust ") || prompt.starts_with("/rusty ")
+    ["rust", "/rust", "velora", "/velora", "rusty", "/rusty"].contains(&prompt) || prompt.starts_with("/rust ") || prompt.starts_with("/velora ") || prompt.starts_with("/rusty ")
 }
 
 #[cfg(test)]
@@ -1012,7 +1055,7 @@ mod tests {
         assert_eq!(parse("rustup"), Action::Shell("rustup update".into()));
         assert_eq!(parse("rustup show"), Action::Shell("rustup show".into()));
         assert_eq!(parse("cargo build --release"), Action::Shell("cargo build --release".into()));
-        // Every Rusty command in the Tab-completion list is known, with or without the slash.
+        // Every Velora command in the Tab-completion list is known, with or without the slash.
         // (The full cargo/rustc/rustup entries are plain shell commands, so they are skipped.)
         let tools = ["cargo", "rustc", "rustdoc", "rustfmt", "cargo-clippy"];
         for (cmd, _, _) in COMMANDS.iter().filter(|(name, _, _)| !name.contains(' ') && !tools.contains(name)) {
@@ -1052,7 +1095,7 @@ mod tests {
 
     #[test]
     fn note_adds_a_line() {
-        let path = std::env::temp_dir().join(format!("rusty-notes-test-{}.md", std::process::id()));
+        let path = std::env::temp_dir().join(format!("velora-notes-test-{}.md", std::process::id()));
         let _ = std::fs::remove_file(&path);
         append_note(&path, "first").unwrap(); // makes the file
         std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + "no newline at the end").unwrap();
@@ -1104,7 +1147,8 @@ mod tests {
         assert!(prompt_is_rust(r#"{"session_id":"x","prompt":"/rust"}"#));
         assert!(prompt_is_rust(r#"{"prompt": "/rust", "cwd":"C:\\"}"#));
         assert!(prompt_is_rust(r#"{"prompt":"rust"}"#));
-        assert!(prompt_is_rust(r#"{"prompt":"/rusty"}"#));
+        assert!(prompt_is_rust(r#"{"prompt":"/velora"}"#));
+        assert!(prompt_is_rust(r#"{"prompt":"rusty"}"#)); // the old name still works
         assert!(prompt_is_rust(r#"{"prompt":"  rust\n"}"#));
         assert!(!prompt_is_rust(r#"{"prompt":"/rustacean"}"#));
         assert!(!prompt_is_rust(r#"{"prompt":"rustacean"}"#));

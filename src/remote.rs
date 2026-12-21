@@ -1,5 +1,5 @@
 //! remote: Claude Code with Remote Control, running in the background (claude --bg), so you stay
-//! in Rusty and carry on with Claude from your phone or claude.ai. "remote off" stops it.
+//! in Velora and carry on with Claude from your phone or claude.ai. "remote off" stops it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,7 +16,7 @@ fn id_path() -> PathBuf {
 }
 
 /// Is Remote Control on? Asks Claude Code, because the session can be gone (stopped, or its chats
-/// deleted) while Rusty still has its id; then the id is forgotten, so remote starts a new one.
+/// deleted) while Velora still has its id; then the id is forgotten, so remote starts a new one.
 pub(crate) fn is_on() -> bool {
     let Ok(id) = std::fs::read_to_string(id_path()) else { return false };
     // The list comes first; anything Claude says on its error output comes after it, so read one value.
@@ -57,11 +57,11 @@ fn tell(text: &str, ok: bool) {
 pub(crate) fn start() {
     let Ok(folder) = claude_dir() else { return tell("Could not make a folder for Claude.", false) };
     std::thread::spawn(move || {
-        let printed = claude(&["--bg", "--remote-control", "Rusty Terminal"], &folder);
+        let printed = claude(&["--bg", "--remote-control", "Velora"], &folder);
         match read_id(&printed) {
             Some(id) => {
                 let _ = std::fs::write(id_path(), &id);
-                tell("Remote Control is on. Open claude.ai/code or the Claude app on your phone and pick \"Rusty Terminal\". Type remote off to stop it.", true);
+                tell("Remote Control is on. Open claude.ai/code or the Claude app on your phone and pick \"Velora\". Type remote off to stop it.", true);
             }
             None if printed.contains("not trusted") => {
                 tell("Claude doesn't trust this folder yet. Type claude once, say yes to its question, then try remote again.", false)

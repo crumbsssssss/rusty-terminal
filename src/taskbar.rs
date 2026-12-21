@@ -1,6 +1,6 @@
-//! Rusty's own taskbar button. Windows groups taskbar buttons by an "app ID", and Rusty runs inside
-//! a Windows Terminal window, so normally it shows Terminal's icon. Rusty gives that window its own
-//! app ID and its logo (in the theme's colours), and gives Terminal's back when Rusty closes.
+//! Velora's own taskbar button. Windows groups taskbar buttons by an "app ID", and Velora runs inside
+//! a Windows Terminal window, so normally it shows Terminal's icon. Velora gives that window its own
+//! app ID and its logo (in the theme's colours), and gives Terminal's back when Velora closes.
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -86,7 +86,7 @@ fn is_terminal(hwnd: Hwnd) -> bool {
     String::from_utf16_lossy(&name[..length]) == "CASCADIA_HOSTING_WINDOW_CLASS"
 }
 
-/// The Windows Terminal window Rusty runs in: the owner of Rusty's hidden console window.
+/// The Windows Terminal window Velora runs in: the owner of Velora's hidden console window.
 /// If that isn't known, the window in front, but only if it is a terminal: it could be any app.
 fn terminal_window() -> Hwnd {
     unsafe {
@@ -106,8 +106,8 @@ fn set_identity(hwnd: Hwnd, icon: Option<&str>) {
     let values: [(u32, Option<String>); 4] = [
         (RELAUNCH_COMMAND, icon.map(|_| command)),
         (RELAUNCH_ICON, icon.map(|icon| format!("{icon},0"))),
-        (RELAUNCH_NAME, icon.map(|_| "Rusty Terminal".to_string())),
-        (APP_ID, icon.map(|_| "Crumbs.RustyTerminal".to_string())), // last: this one moves the button
+        (RELAUNCH_NAME, icon.map(|_| "Velora".to_string())),
+        (APP_ID, icon.map(|_| "Crumbs.Velora".to_string())), // last: this one moves the button
     ];
     unsafe {
         CoInitializeEx(std::ptr::null_mut(), 2);
@@ -130,7 +130,7 @@ fn set_identity(hwnd: Hwnd, icon: Option<&str>) {
     }
 }
 
-/// Gives the window Rusty's taskbar button and logo (the .ico in the theme's colours).
+/// Gives the window Velora's taskbar button and logo (the .ico in the theme's colours).
 pub(crate) fn apply(icon: &std::path::Path) {
     let hwnd = {
         let mut window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());

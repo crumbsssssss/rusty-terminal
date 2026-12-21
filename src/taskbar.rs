@@ -100,6 +100,12 @@ fn terminal_window() -> Hwnd {
     }
 }
 
+/// Each logo gets its own app ID: the taskbar keeps showing the first icon it saw for an ID.
+fn app_id(icon: &str) -> String {
+    let logo = std::path::Path::new(icon).file_stem().unwrap_or_default().to_string_lossy();
+    format!("Crumbs.Velora.{logo}")
+}
+
 /// Sets (or with None, clears) the window's app ID, relaunch command, icon and name.
 fn set_identity(hwnd: Hwnd, icon: Option<&str>) {
     let command = format!("\"{}\"", crate::setup::exe().display());
@@ -107,7 +113,7 @@ fn set_identity(hwnd: Hwnd, icon: Option<&str>) {
         (RELAUNCH_COMMAND, icon.map(|_| command)),
         (RELAUNCH_ICON, icon.map(|icon| format!("{icon},0"))),
         (RELAUNCH_NAME, icon.map(|_| "Velora Terminal".to_string())),
-        (APP_ID, icon.map(|_| "Crumbs.Velora".to_string())), // last: this one moves the button
+        (APP_ID, icon.map(app_id)), // last: this one moves the button
     ];
     unsafe {
         CoInitializeEx(std::ptr::null_mut(), 2);
@@ -169,5 +175,13 @@ pub(crate) fn restore() {
             SendMessageW(hwnd, WM_SETICON, 0, small);
             SendMessageW(hwnd, WM_SETICON, 1, big);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_new_logo_gets_a_new_taskbar_id() {
+        assert_eq!(super::app_id("C:\\icons\\ocean-prompt.ico"), "Crumbs.Velora.ocean-prompt");
     }
 }

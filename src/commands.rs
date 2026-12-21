@@ -505,7 +505,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 33] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 34] = [
+    ("2.0.7", &["The taskbar shows a new logo right away instead of the old one"]),
     ("2.0.6", &["The logo is now >_, made from Velora's V"]),
     ("2.0.5", &["The normal logo is now a cream V on brown"]),
     ("2.0.4", &["The compiler's warnings are red too"]),

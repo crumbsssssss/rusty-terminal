@@ -330,7 +330,7 @@ impl App {
         // Fable can still be the saved model from before, on a bigger plan.
         if crate::plan::locked(MODELS[self.model].0) {
             self.say_locked(MODELS[self.model].0);
-            return self.say("Type model to pick another one.", ACCENT);
+            return self.open_picker(Pick::Model, Some(question.to_string())); // then it asks with the new one
         }
         // Claude sees the end of this screen, so "why did that fail?" makes sense to it.
         let first = self.lines.len().saturating_sub(100);
@@ -554,6 +554,12 @@ mod tests {
         crate::plan::use_plan("max");
         app.picker_key(KeyCode::Enter); // goes on to the effort
         assert_eq!(app.model, fable);
+        // Saved from a bigger plan: asking opens the list and keeps the question.
+        app.picker = None;
+        crate::plan::use_plan("pro");
+        app.ask_claude("what is a crate?");
+        assert_eq!(app.picker.as_ref().unwrap().question.as_deref(), Some("what is a crate?"));
+        crate::plan::use_plan("max");
     }
 
     #[test]

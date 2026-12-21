@@ -273,6 +273,7 @@ pub(crate) const HELP: &[&str] = &[
     "  anything else     runs as a PowerShell command",
     "  clear  exit       clear the screen, or close",
     "  Ctrl+R            search the commands you typed before",
+    "  Shift+Tab         claude mode: just type to talk to Claude",
     "  Ctrl+A            select what you typed (type to replace it, Ctrl+C to copy it)",
     "  Esc               stop Claude while it answers",
 ];
@@ -440,7 +441,7 @@ pub(crate) fn color_lines() -> Vec<(String, Color)> {
 }
 
 /// Commands that need Claude: hidden from people without Claude Code and a paid plan.
-const CLAUDE_COMMANDS: &[&str] = &["claude", "remote", "askclaude", "ask", "model", "effort", "usage", "why", "newchat", "ultracode", "fastmode"];
+const CLAUDE_COMMANDS: &[&str] = &["claude", "remote", "askclaude", "ask", "model", "effort", "usage", "why", "newchat", "ultracode", "fastmode", "Shift+Tab"];
 
 /// Should this command be shown? (Claude's only when Claude is ready.)
 pub(crate) fn shown(name: &str) -> bool {
@@ -500,7 +501,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 22] = [
+const CHANGELOG: [(&str, &[&str]); 23] = [
+    ("1.11.0", &["Shift+Tab switches to claude mode: just type to talk to Claude", "Sonnet 5.6 and Opus 5.6, and Other models with all the older ones"]),
     ("1.10.4", &["remote works again after its session was deleted"]),
     ("1.10.3", &["Long typing wraps onto more lines, so you see all of it"]),
     ("1.10.2", &["The model list goes from Haiku to Fable"]),

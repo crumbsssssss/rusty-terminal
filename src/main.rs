@@ -61,6 +61,7 @@ struct App {
     picker: Option<Picker>, // the model/effort picker, while it is open
     question: Option<question::Question>, // Claude's question card, while it is open
     approval: Option<approve::Approval>, // Claude wants to change a file: the Yes/No card
+    claude_mode: bool,   // Shift+Tab: what you type goes straight to Claude
     allow_changes: bool, // "Yes, and allow all changes" was picked for this answer
     input_wrap: (usize, usize), // the input's first shown row and letters per row (set while drawing)
     model: usize,           // which of ask::MODELS ask uses
@@ -110,6 +111,7 @@ impl App {
             picker: None,
             question: None,
             approval: None,
+            claude_mode: false,
             allow_changes: false,
             input_wrap: (0, 1),
             model,
@@ -150,7 +152,7 @@ impl App {
 
     /// The commands to suggest above the input (none while a program runs).
     fn suggestions(&self) -> Vec<&'static (&'static str, &'static str, &'static str)> {
-        if self.running.is_some() || self.picker.is_some() || self.question.is_some() || self.approval.is_some() {
+        if self.claude_mode || self.running.is_some() || self.picker.is_some() || self.question.is_some() || self.approval.is_some() {
             Vec::new()
         } else if self.show_all && self.input.is_empty() {
             COMMANDS.iter().filter(|(name, _, _)| commands::shown(name)).collect()
@@ -358,11 +360,16 @@ impl App {
                     self.say("(interrupted)", Color::Yellow);
                 }
                 KeyCode::Esc => self.set_input(String::new()),
+                // Shift+Tab switches between rust mode and claude mode.
+                KeyCode::BackTab if plan::ready() => {
+                    self.claude_mode = !self.claude_mode;
+                    self.show_all = false;
+                }
                 KeyCode::PageUp => self.scroll += 10,
                 KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
                 KeyCode::Up if !list.is_empty() => self.selected = self.selected.min(list.len() - 1).saturating_sub(1),
                 KeyCode::Down if !list.is_empty() => self.selected = (self.selected + 1).min(list.len() - 1),
-                KeyCode::Tab if self.input.is_empty() && self.running.is_none() => self.show_all = true,
+                KeyCode::Tab if self.input.is_empty() && self.running.is_none() && !self.claude_mode => self.show_all = true,
                 // Fill in the picked command, unless it is already typed in full (then Enter runs it).
                 KeyCode::Tab | KeyCode::Enter if picked.is_some_and(|(name, _, _)| fills(name)) => {
                     let (name, args, _) = picked.unwrap();
@@ -376,6 +383,7 @@ impl App {
                     self.history_pos += 1;
                     self.set_input(self.history.get(self.history_pos).cloned().unwrap_or_default());
                 }
+                KeyCode::Enter if self.asking => {} // Claude is still answering: your text waits in the box
                 KeyCode::Enter => {
                     let line = std::mem::take(&mut self.input);
                     self.cursor = 0;
@@ -397,7 +405,9 @@ impl App {
                     self.history_pos = self.history.len();
                     self.say(&format!("> {line}"), Color::White);
                     self.started = Instant::now();
-                    if self.handle(parse(&line), terminal)? {
+                    // In claude mode every line is a question; in rust mode it's a command.
+                    let action = if self.claude_mode { commands::Action::Ask(line.trim().to_string()) } else { parse(&line) };
+                    if self.handle(action, terminal)? {
                         return Ok(());
                     }
                 }

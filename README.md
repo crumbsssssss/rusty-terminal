@@ -20,6 +20,7 @@ The setup page installs Rusty, makes a desktop shortcut and checks for Rust and 
 - **Ask Claude about this** under every error, and `why` to explain the last one
 - Click everything: past commands, the `-->` line of an error opens the file in VS Code
 - 15 themes (`theme`); the desktop and taskbar icon follow the theme
+- Shift+Tab switches between rust mode and claude mode, where you just type to talk to Claude
 - Ctrl+R history search, a first-time guide (`guide`), `changelog` and `credits`
 
 Type `help` inside Rusty for every command.

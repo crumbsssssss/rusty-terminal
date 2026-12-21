@@ -94,7 +94,7 @@ impl App {
             }
             None => {
                 self.say(&question.text, BLUE);
-                self.set_input("ask ".into()); // your own answer goes to Claude like any ask
+                self.set_input(if self.claude_mode { String::new() } else { "ask ".into() }); // your own answer goes to Claude like any ask
             }
         }
     }

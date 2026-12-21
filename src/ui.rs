@@ -442,7 +442,7 @@ impl App {
                 Span::from("Rusty Terminal").fg(TEXT).bold(),
                 Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM),
             ]),
-            Line::from(format!("{} · rust mode", self.rust_version)).fg(DIM),
+            Line::from(format!("{} · {} mode", self.rust_version, if self.claude_mode { "claude" } else { "rust" })).fg(DIM),
             Line::from(cwd).fg(DIM),
         ];
         // The logo picture goes in the empty corner on the left (main.rs draws it after the frame).
@@ -605,8 +605,12 @@ impl App {
 
         // The picker, in the same colours as the command list (and Claude Code's /model list).
         if let Some(picker) = &self.picker {
-            let step = if picker.question.is_some() { if picker.pick == Pick::Model { " (1 of 2)" } else { " (2 of 2)" } } else { "" };
-            let title = if picker.pick == Pick::Model { "Pick a Claude model" } else { "Pick how hard Claude thinks" };
+            let step = if picker.question.is_some() { if picker.pick == Pick::Effort { " (2 of 2)" } else { " (1 of 2)" } } else { "" };
+            let title = match picker.pick {
+                Pick::Model => "Pick a Claude model",
+                Pick::OtherModel => "Pick an older Claude model",
+                Pick::Effort => "Pick how hard Claude thinks",
+            };
             let mut lines = vec![Line::from(vec![Span::from(format!("  {title}")).fg(TEXT).bold(), Span::from(step).fg(DIM)])];
             for (i, (name, about)) in picker.pick.rows().iter().enumerate() {
                 let row = Rect { y: popup.y + 1 + i as u16, height: 1, ..popup };
@@ -615,7 +619,7 @@ impl App {
                 let picked = i == picker.selected;
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
-                    Span::from(format!("{}. {name:<12}", i + 1)).fg(if picked { BLUE } else { TEXT }),
+                    Span::from(format!("{:<4}{name:<14}", format!("{}.", i + 1))).fg(if picked { BLUE } else { TEXT }),
                     Span::from(*about).fg(if picked { BLUE } else { DIM }),
                 ]));
             }
@@ -717,7 +721,7 @@ impl App {
 
         // Mode line. Ctrl+C stops a running program, otherwise it quits the app.
         let mut spans = vec![
-            Span::from("  ▸▸ rust mode on").fg(ACCENT),
+            Span::from(if self.claude_mode { "  ▸▸ claude mode on" } else { "  ▸▸ rust mode on" }).fg(ACCENT),
             // The model and effort ask uses.
             Span::from(format!(
                 "{}{}",
@@ -740,6 +744,10 @@ impl App {
             spans.push(Span::from(" (type to send input · Ctrl+C to stop)").fg(DIM));
         } else if !list.is_empty() {
             spans.push(Span::from("  · ↑/↓ pick · Tab/Enter fill in · Esc close").fg(DIM));
+        } else if self.claude_mode {
+            spans.push(Span::from("  · just type to talk to Claude · Shift+Tab rust mode").fg(DIM));
+        } else if crate::plan::ready() {
+            spans.push(Span::from("  · Tab commands · Shift+Tab claude mode · ↑/↓ history").fg(DIM));
         } else {
             spans.push(Span::from("  · Tab commands · PgUp/PgDn scroll · ↑/↓ history").fg(DIM));
         }
@@ -1039,6 +1047,14 @@ mod tests {
         app.say("> ask why did cargos fail?", Color::White);
         app.open_picker(crate::ask::Pick::Model, Some("why did cargos fail?".into()));
         save_preview(&mut app, "7-picker");
+        app.open_picker(crate::ask::Pick::OtherModel, None);
+        save_preview(&mut app, "7-picker-other");
+        app.picker = None;
+        app.claude_mode = true;
+        app.set_input("what is a crate?".into());
+        save_preview(&mut app, "7-claude-mode");
+        app.claude_mode = false;
+        app.set_input(String::new());
 
         // Then Claude works, with its answer streaming in.
         app.picker = None;

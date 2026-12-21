@@ -15,13 +15,30 @@ use crate::commands::{NOTES, claude_dir, data_dir, home};
 use crate::ui::{ACCENT, ANSWER};
 
 /// The Claude models ask can use: (name shown, id for --model).
-/// From the fastest to the strongest.
-pub(crate) const MODELS: [(&str, &str); 4] = [
+/// First the newest ones, from the fastest to the strongest. Then the "Other models" row,
+/// which isn't a model: it opens the list of everything below it.
+pub(crate) const MODELS: [(&str, &str); 17] = [
     ("Haiku 5.5", "claude-haiku-5-5"),
-    ("Sonnet 5.5", "claude-sonnet-5-5"),
-    ("Opus 5.5", "claude-opus-5-5"),
+    ("Sonnet 5.6", "claude-sonnet-5-6"),
+    ("Opus 5.6", "claude-opus-5-6"),
     ("Fable 5.2", "claude-fable-5-2"),
+    ("Other models", "all the older ones"),
+    ("Haiku 4.5", "claude-haiku-4-5"),
+    ("Sonnet 5.5", "claude-sonnet-5-5"),
+    ("Sonnet 5", "claude-sonnet-5"),
+    ("Sonnet 4.6", "claude-sonnet-4-6"),
+    ("Opus 5.5", "claude-opus-5-5"),
+    ("Opus 5", "claude-opus-5"),
+    ("Opus 4.8", "claude-opus-4-8"),
+    ("Opus 4.7", "claude-opus-4-7"),
+    ("Opus 4.6", "claude-opus-4-6"),
+    ("Opus 4.5", "claude-opus-4-5"),
+    ("Fable 5.1", "claude-fable-5-1"),
+    ("Fable 5", "claude-fable-5"),
 ];
+
+/// Where the "Other models" row is in MODELS.
+const OTHER: usize = 4;
 
 /// How hard Claude thinks: (level for --effort, what it means).
 pub(crate) const EFFORTS: [(&str, &str); 5] = [
@@ -108,6 +125,7 @@ pub(crate) fn save_settings(path: &Path, model: usize, effort: usize) -> io::Res
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Pick {
     Model,
+    OtherModel, // the older models, opened by the "Other models" row
     Effort,
 }
 
@@ -115,7 +133,8 @@ impl Pick {
     /// The rows to choose from: (name, a few words about it).
     pub(crate) fn rows(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Pick::Model => &MODELS,
+            Pick::Model => &MODELS[..=OTHER],
+            Pick::OtherModel => &MODELS[OTHER + 1..],
             Pick::Effort => &EFFORTS,
         }
     }
@@ -236,7 +255,11 @@ fn ask_prompt(screen: &str, notes: &str, question: &str) -> String {
 impl App {
     /// Opens the picker. ask passes its question; `model` and `effort` pass None.
     pub(crate) fn open_picker(&mut self, pick: Pick, question: Option<String>) {
-        let selected = if pick == Pick::Model { self.model } else { self.effort };
+        let selected = match pick {
+            Pick::Model => self.model.min(OTHER), // an older model is behind the "Other models" row
+            Pick::OtherModel => self.model.saturating_sub(OTHER + 1),
+            Pick::Effort => self.effort,
+        };
         self.picker = Some(Picker { pick, selected, question });
     }
 
@@ -250,11 +273,13 @@ impl App {
             KeyCode::Esc => return self.say("(cancelled)", Color::DarkGray),
             KeyCode::Enter => {
                 match picker.pick {
+                    Pick::Model if picker.selected == OTHER => return self.open_picker(Pick::OtherModel, picker.question),
                     Pick::Model => self.model = picker.selected,
+                    Pick::OtherModel => self.model = OTHER + 1 + picker.selected,
                     Pick::Effort => self.effort = picker.selected,
                 }
                 // ask chooses the effort next.
-                if picker.pick == Pick::Model && picker.question.is_some() {
+                if picker.pick != Pick::Effort && picker.question.is_some() {
                     return self.open_picker(Pick::Effort, picker.question);
                 }
                 if let Err(e) = save_settings(&settings_path(), self.model, self.effort) {
@@ -433,11 +458,32 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rusty-settings-test-{}", std::process::id())).join("settings.txt");
         assert_eq!(load_settings(&path), (0, 0)); // no file yet: Haiku, low
         save_settings(&path, 2, 2).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "model=claude-opus-5-5\neffort=high\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "model=claude-opus-5-6\neffort=high\n");
         assert_eq!(load_settings(&path), (2, 2));
         std::fs::write(&path, "effort = medium\nmodel=claude-fable-5-2\n").unwrap();
         assert_eq!(load_settings(&path), (3, 1)); // any order, spaces allowed
+        std::fs::write(&path, "model=claude-opus-5-5\n").unwrap();
+        assert_eq!(MODELS[load_settings(&path).0].0, "Opus 5.5"); // an older model stays picked
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn other_models_opens_the_older_ones() {
+        assert_eq!(MODELS[OTHER].0, "Other models");
+        // Every row but "Other models" is a real model id.
+        assert!(MODELS.iter().enumerate().all(|(i, (_, id))| (i == OTHER) != id.starts_with("claude-")));
+        let mut app = App::new();
+        app.model = 0;
+        app.open_picker(Pick::Model, Some("why?".into()));
+        for _ in 0..9 {
+            app.picker_key(KeyCode::Down); // stops on the last row, "Other models"
+        }
+        app.picker_key(KeyCode::Enter);
+        assert_eq!(app.picker.as_ref().unwrap().pick, Pick::OtherModel);
+        app.picker_key(KeyCode::Down);
+        app.picker_key(KeyCode::Enter); // the question makes it go on to the effort, so nothing is saved
+        assert_eq!(MODELS[app.model].0, "Sonnet 5.5");
+        assert_eq!(app.picker.as_ref().unwrap().pick, Pick::Effort);
     }
 
     #[test]

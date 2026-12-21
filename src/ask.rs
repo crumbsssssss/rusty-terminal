@@ -16,8 +16,8 @@ use crate::ui::{ACCENT, ANSWER};
 
 /// The Claude models ask can use: (name shown, id for --model).
 /// First the newest ones, from the fastest to the strongest. Then the "Other models" row,
-/// which isn't a model: it opens the list of everything below it.
-pub(crate) const MODELS: [(&str, &str); 15] = [
+/// which isn't a model: it opens the list of everything below it. The last row there goes back.
+pub(crate) const MODELS: [(&str, &str); 16] = [
     ("Haiku 5.5", "claude-haiku-5-5"),
     ("Sonnet 5.6", "claude-sonnet-5-6"),
     ("Opus 5.6", "claude-opus-5-6"),
@@ -33,10 +33,13 @@ pub(crate) const MODELS: [(&str, &str); 15] = [
     ("Opus 4.5", "claude-opus-4-5"),
     ("Fable 5.1", "claude-fable-5-1"),
     ("Fable 5", "claude-fable-5"),
+    ("Newest models", "back to the newest ones"),
 ];
 
 /// Where the "Other models" row is in MODELS.
 const OTHER: usize = 4;
+/// Where the "Newest models" row is.
+const NEWEST: usize = MODELS.len() - 1;
 
 /// How hard Claude thinks: (level for --effort, what it means).
 pub(crate) const EFFORTS: [(&str, &str); 5] = [
@@ -297,6 +300,7 @@ impl App {
                 }
                 match picker.pick {
                     Pick::Model if picker.selected == OTHER => return self.open_picker(Pick::OtherModel, picker.question),
+                    Pick::OtherModel if OTHER + 1 + picker.selected == NEWEST => return self.open_picker(Pick::Model, picker.question),
                     Pick::Model => self.model = picker.selected,
                     Pick::OtherModel => self.model = OTHER + 1 + picker.selected,
                     Pick::Effort => self.effort = picker.selected,
@@ -528,8 +532,8 @@ mod tests {
     #[test]
     fn other_models_opens_the_older_ones() {
         assert_eq!(MODELS[OTHER].0, "Other models");
-        // Every row but "Other models" is a real model id.
-        assert!(MODELS.iter().enumerate().all(|(i, (_, id))| (i == OTHER) != id.starts_with("claude-")));
+        // Every row but "Other models" and "Newest models" is a real model id.
+        assert!(MODELS.iter().enumerate().all(|(i, (_, id))| (i == OTHER || i == NEWEST) != id.starts_with("claude-")));
         let mut app = App::new();
         app.model = 0;
         app.open_picker(Pick::Model, Some("why?".into()));
@@ -538,6 +542,15 @@ mod tests {
         }
         app.picker_key(KeyCode::Enter);
         assert_eq!(app.picker.as_ref().unwrap().pick, Pick::OtherModel);
+        // The 11th row goes back to the newest models, with the question kept.
+        for _ in 0..20 {
+            app.picker_key(KeyCode::Down);
+        }
+        assert_eq!(app.picker.as_ref().unwrap().selected, 10);
+        app.picker_key(KeyCode::Enter);
+        let picker = app.picker.as_ref().unwrap();
+        assert_eq!((picker.pick, picker.question.as_deref(), app.model), (Pick::Model, Some("why?"), 0));
+        app.open_picker(Pick::OtherModel, Some("why?".into()));
         app.picker_key(KeyCode::Down);
         app.picker_key(KeyCode::Enter); // the question makes it go on to the effort, so nothing is saved
         assert_eq!(MODELS[app.model].0, "Sonnet 5");

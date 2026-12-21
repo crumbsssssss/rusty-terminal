@@ -501,7 +501,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-const CHANGELOG: [(&str, &[&str]); 23] = [
+const CHANGELOG: [(&str, &[&str]); 24] = [
+    ("1.11.1", &["Opus 5.6 and Sonnet 5.6 replace Opus 5.5 and Sonnet 5.5"]),
     ("1.11.0", &["Shift+Tab switches to claude mode: just type to talk to Claude", "Sonnet 5.6 and Opus 5.6, and Other models with all the older ones"]),
     ("1.10.4", &["remote works again after its session was deleted"]),
     ("1.10.3", &["Long typing wraps onto more lines, so you see all of it"]),

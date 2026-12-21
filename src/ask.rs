@@ -17,17 +17,15 @@ use crate::ui::{ACCENT, ANSWER};
 /// The Claude models ask can use: (name shown, id for --model).
 /// First the newest ones, from the fastest to the strongest. Then the "Other models" row,
 /// which isn't a model: it opens the list of everything below it.
-pub(crate) const MODELS: [(&str, &str); 17] = [
+pub(crate) const MODELS: [(&str, &str); 15] = [
     ("Haiku 5.5", "claude-haiku-5-5"),
     ("Sonnet 5.6", "claude-sonnet-5-6"),
     ("Opus 5.6", "claude-opus-5-6"),
     ("Fable 5.2", "claude-fable-5-2"),
     ("Other models", "all the older ones"),
     ("Haiku 4.5", "claude-haiku-4-5"),
-    ("Sonnet 5.5", "claude-sonnet-5-5"),
     ("Sonnet 5", "claude-sonnet-5"),
     ("Sonnet 4.6", "claude-sonnet-4-6"),
-    ("Opus 5.5", "claude-opus-5-5"),
     ("Opus 5", "claude-opus-5"),
     ("Opus 4.8", "claude-opus-4-8"),
     ("Opus 4.7", "claude-opus-4-7"),
@@ -108,7 +106,13 @@ pub(crate) fn load_settings(path: &Path) -> (usize, usize) {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     // The value of a "key=value" line, e.g. value("effort") gives "low".
     let value = |key: &str| text.lines().find_map(|line| line.split_once('=').filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim()));
-    let model = MODELS.iter().position(|(_, id)| value("model") == Some(*id)).unwrap_or(0); // Haiku: quick and cheap
+    // Opus 5.5 and Sonnet 5.5 were replaced by 5.6, so a saved one moves up.
+    let saved = match value("model") {
+        Some("claude-opus-5-5") => Some("claude-opus-5-6"),
+        Some("claude-sonnet-5-5") => Some("claude-sonnet-5-6"),
+        other => other,
+    };
+    let model = MODELS.iter().position(|(_, id)| saved == Some(*id)).unwrap_or(0); // Haiku: quick and cheap
     let effort = EFFORTS.iter().position(|(level, _)| value("effort") == Some(*level)).unwrap_or(0);
     (model, effort)
 }
@@ -463,7 +467,9 @@ mod tests {
         std::fs::write(&path, "effort = medium\nmodel=claude-fable-5-2\n").unwrap();
         assert_eq!(load_settings(&path), (3, 1)); // any order, spaces allowed
         std::fs::write(&path, "model=claude-opus-5-5\n").unwrap();
-        assert_eq!(MODELS[load_settings(&path).0].0, "Opus 5.5"); // an older model stays picked
+        assert_eq!(MODELS[load_settings(&path).0].0, "Opus 5.6"); // replaced by the newer one
+        std::fs::write(&path, "model=claude-opus-4-8\n").unwrap();
+        assert_eq!(MODELS[load_settings(&path).0].0, "Opus 4.8"); // an older model stays picked
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -482,7 +488,7 @@ mod tests {
         assert_eq!(app.picker.as_ref().unwrap().pick, Pick::OtherModel);
         app.picker_key(KeyCode::Down);
         app.picker_key(KeyCode::Enter); // the question makes it go on to the effort, so nothing is saved
-        assert_eq!(MODELS[app.model].0, "Sonnet 5.5");
+        assert_eq!(MODELS[app.model].0, "Sonnet 5");
         assert_eq!(app.picker.as_ref().unwrap().pick, Pick::Effort);
     }
 

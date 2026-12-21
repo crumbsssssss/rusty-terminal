@@ -630,7 +630,7 @@ impl App {
                 self.clickable.push((row, Click::PickerRow(i)));
                 let picked = i == picker.selected;
                 let locked = crate::plan::locked(name); // grey: this plan can't use it
-                let about = if locked { "locked: needs Claude Max or Ultra" } else { *about };
+                let about = if picker.pick == Pick::Effort { *about } else { "" }; // a model is just its name
                 let color = |normal| if locked { GREY } else if picked { BLUE } else { normal };
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),

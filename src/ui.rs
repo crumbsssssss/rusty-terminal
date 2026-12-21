@@ -563,10 +563,10 @@ impl App {
                 self.clickable.push((Rect { y, height: 1, ..output }, click));
             }
         }
-        // For 3 seconds after Ctrl+C copies the input: "copied 3 chars to clipboard", like Claude Code.
+        // For 3 seconds after copying: "copied 3 chars", like Claude Code.
         if let Some((count, _)) = self.copied.filter(|(_, when)| when.elapsed().as_secs() < 3) {
             let last_row = Rect { y: output.bottom().saturating_sub(1), height: 1.min(output.height), ..output };
-            let note = format!("copied {count} char{} to clipboard  ", if count == 1 { "" } else { "s" });
+            let note = format!("copied {count} char{}  ", if count == 1 { "" } else { "s" });
             frame.render_widget(Line::from(note).fg(BLUE).right_aligned(), last_row);
         }
 
@@ -985,6 +985,7 @@ mod tests {
             let area = app.clickable.iter().find(|(_, click)| *click == Click::Mode).unwrap().0;
             let click = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: area.x + 6, row: area.y, modifiers: KeyModifiers::NONE };
             app.mouse(click, size);
+            app.mouse(MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), ..click }, size);
             assert_eq!(app.claude_mode, claude);
         }
     }

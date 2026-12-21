@@ -276,6 +276,7 @@ pub(crate) const HELP: &[&str] = &[
     "  clear  exit       clear the screen, or close",
     "  Ctrl+R            search the commands you typed before",
     "  Shift+Tab         claude mode: just type to talk to Claude",
+    "  drag the mouse    copy the text you drag over; Ctrl+V pastes",
     "  Ctrl+A            select what you typed (type to replace it, Ctrl+C to copy it)",
     "  Esc               stop Claude while it answers",
 ];
@@ -506,7 +507,7 @@ pub(crate) fn log(line: &str) {
 
 /// What changed in each version, newest first (shown by `changelog`).
 pub(crate) const CHANGELOG: [(&str, &[&str]); 35] = [
-    ("2.0.8", &["Velora's logo stays the same in every theme (theme mine still has your own colours)"]),
+    ("2.0.8", &["Copy: drag over any text and let go (it says how many chars)", "Paste: several lines at once no longer run one by one", "Changing the theme no longer minimises the window", "The tab's icon follows the theme right away, like the logo and the taskbar"]),
     ("2.0.7", &["The taskbar shows a new logo right away instead of the old one"]),
     ("2.0.6", &["The logo is now >_, made from Velora's V"]),
     ("2.0.5", &["The normal logo is now a cream V on brown"]),

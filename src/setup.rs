@@ -151,7 +151,7 @@ pub(crate) fn register(icon: &str) -> bool {
     .all(|(name, kind, data)| reg_add(name, kind, data))
 }
 
-/// The Installed apps entry shows the logo too.
+/// The Installed apps entry shows the icon in the current theme's colours too.
 pub(crate) fn set_display_icon(icon: &str) {
     let registered = Command::new("reg").args(["query", KEY]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     if registered.is_ok_and(|status| status.success()) {
@@ -251,7 +251,7 @@ pub(crate) fn setup() -> io::Result<bool> {
             Err(e) => check(false, "Program", &format!("could not be copied: {e}")),
         },
         check(projects.exists(), "Projects", &format!("your Rust projects go in {}", projects.display())),
-        check(true, "Icon", "Velora's logo (or your own: type logo PICTURE)"),
+        check(true, "Icon", "in your theme's colours (it changes when you change the theme)"),
         check(desktop, "Desktop", "shortcut \"Velora Terminal\" with its logo"),
         check(start_menu_shortcut().exists(), "Start menu", "search for Velora Terminal"),
         check(profile_folder().join("velora.json").exists(), "Terminal", "Windows Terminal profile, its tab says Velora Terminal"),

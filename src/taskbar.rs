@@ -1,6 +1,6 @@
 //! Velora's own taskbar button. Windows groups taskbar buttons by an "app ID", and Velora runs inside
 //! a Windows Terminal window, so normally it shows Terminal's icon. Velora gives that window its own
-//! app ID and its logo, and gives Terminal's back when Velora closes.
+//! app ID and its logo (in the theme's colours), and gives Terminal's back when Velora closes.
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -136,7 +136,7 @@ fn set_identity(hwnd: Hwnd, icon: Option<&str>) {
     }
 }
 
-/// Gives the window Velora's taskbar button and logo.
+/// Gives the window Velora's taskbar button and logo (the .ico in the theme's colours).
 pub(crate) fn apply(icon: &std::path::Path) {
     let hwnd = {
         let mut window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());

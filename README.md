@@ -21,7 +21,7 @@ The setup page installs Velora, makes a desktop shortcut and checks for Rust and
 - `new`, `run`, `build`, `check`, `test` and the other cargo commands, with errors in plain red and a short summary
 - **Ask Claude about this** under every error, and `why` to explain the last one
 - Click everything: past commands, the `-->` line of an error opens the file in VS Code
-- 16 themes (`theme`), one with your own colours, the logo too
+- 16 themes (`theme`), one with your own colours; the desktop and taskbar icon follow the theme
 - `logo PICTURE` puts your own picture as the logo
 - Shift+Tab (or a click on the mode) switches between rust mode and claude mode, where you just type to talk to Claude
 - Ctrl+R history search, a first-time guide (`guide`), `changelog` and `credits`

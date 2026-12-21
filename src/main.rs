@@ -9,6 +9,7 @@ mod commands;
 mod logo;
 mod mytheme;
 mod runner;
+mod select;
 mod approve;
 mod plan;
 mod question;
@@ -47,6 +48,8 @@ struct App {
     cursor_spot: (u16, u16),        // where the input cursor is, to put it back after the picture
     list_area: Option<ratatui::layout::Rect>, // the command list on screen, for the mouse wheel
     clickable: Vec<(ratatui::layout::Rect, crate::ui::Click)>, // where each clickable thing was drawn
+    drag: Option<select::Drag>, // text being dragged over with the mouse, to copy it
+    waiting: Vec<Event>,        // events read too early, while collecting pasted text
     copied: Option<(usize, std::time::Instant)>, // how many characters were copied, and when (for the notice)
     history: Vec<String>,
     history_pos: usize,
@@ -98,6 +101,8 @@ impl App {
             cursor_spot: (0, 0),
             list_area: None,
             clickable: Vec::new(),
+            drag: None,
+            waiting: Vec::new(),
             copied: None,
             history: Vec::new(),
             history_pos: 0,
@@ -249,14 +254,21 @@ impl App {
             use ratatui::crossterm::{execute, terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate}};
             execute!(io::stdout(), BeginSynchronizedUpdate)?;
             terminal.hide_cursor()?;
-            terminal.draw(|frame| self.draw(frame))?;
+            terminal.draw(|frame| {
+                self.draw(frame);
+                self.mark_drag(frame.buffer_mut());
+            })?;
             self.draw_logo()?;
             execute!(io::stdout(), EndSynchronizedUpdate)?;
             // Wait a short time for a key. If none comes, loop anyway so new output gets drawn.
-            if !event::poll(Duration::from_millis(50))? {
+            let event = if !self.waiting.is_empty() {
+                self.waiting.remove(0)
+            } else if event::poll(Duration::from_millis(50))? {
+                event::read()?
+            } else {
                 continue;
-            }
-            let key = match event::read()? {
+            };
+            let key = match event {
                 Event::Key(key) => key,
                 Event::Mouse(mouse) => {
                     self.mouse(mouse, terminal.size()?);
@@ -273,6 +285,15 @@ impl App {
                 continue; // Windows also sends key releases; ignore them
             }
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            // Dragged text stays marked until the next key. Ctrl+C copies it again (it doesn't quit).
+            if let Some(drag) = self.drag.take()
+                && ctrl
+                && key.code == KeyCode::Char('c')
+                && !drag.text.is_empty()
+            {
+                self.copy(&drag.text);
+                continue;
+            }
             // Claude's Yes/No card for a change takes every key while it is open (Ctrl+C says no).
             if self.approval.is_some() {
                 self.approval_key(if ctrl && key.code == KeyCode::Char('c') { KeyCode::Esc } else { key.code });
@@ -325,15 +346,19 @@ impl App {
             if std::mem::take(&mut self.input_selected) {
                 if ctrl && key.code == KeyCode::Char('c') {
                     // Ctrl+C copies the selection (it doesn't quit), and a notice says so.
-                    match copy_to_clipboard(&self.input) {
-                        Ok(()) => self.copied = Some((self.input.chars().count(), std::time::Instant::now())),
-                        Err(e) => self.say(&format!("x Could not copy: {e}"), crate::ui::ERROR),
-                    }
+                    self.copy(&self.input.clone());
                     continue;
                 }
                 if !ctrl && edit_selected(&mut self.input, &mut self.cursor, key.code) {
                     continue;
                 }
+            }
+            // Pasted text goes into the input line in one go; Enter is up to you.
+            if let (false, KeyCode::Char(c)) = (ctrl, key.code) {
+                self.typed_or_pasted(c)?.chars().for_each(|c| _ = edit(&mut self.input, &mut self.cursor, KeyCode::Char(c)));
+                self.selected = 0;
+                self.show_all = false;
+                continue;
             }
             // Typing and cursor keys change the input line; everything else is handled below.
             if !ctrl && edit(&mut self.input, &mut self.cursor, key.code) {
@@ -455,8 +480,6 @@ fn edit(input: &mut String, cursor: &mut usize, key: KeyCode) -> bool {
 
 /// A key pressed while all of the input is selected (Ctrl+A). Typing or deleting replaces it all,
 /// arrow keys just go to the start or end. Returns true when nothing more needs to happen.
-/// Puts text on the clipboard by asking the terminal to copy it (the "OSC 52" code, which
-/// Windows Terminal understands): ESC ] 52 ; c ; <the text in base64> BEL.
 impl App {
     /// The mouse: the wheel scrolls the output; a click on the effort or the model at the
     /// bottom right opens its list.
@@ -519,9 +542,29 @@ impl App {
                 let fraction = (mouse.row - area.y) as usize * last / (area.height as usize - 1).max(1);
                 self.selected = fraction.min(last);
             }
-            MouseEventKind::ScrollUp => self.scroll += 3,
-            MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(3),
+            MouseEventKind::ScrollUp => {
+                self.scroll += 3;
+                self.drag = None; // the text moved away from under the mark
+            }
+            MouseEventKind::ScrollDown => {
+                self.scroll = self.scroll.saturating_sub(3);
+                self.drag = None;
+            }
+            // Press, move and let go copies the text in between. Letting go on the same spot is a click.
             MouseEventKind::Down(MouseButton::Left) => {
+                let spot = (mouse.column, mouse.row);
+                self.drag = Some(select::Drag { from: spot, to: spot, text: String::new() });
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(drag) = &mut self.drag {
+                    drag.to = (mouse.column, mouse.row);
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.drag.as_ref().is_some_and(|drag| drag.from != drag.to) => {
+                let text = self.drag.as_ref().map(|drag| drag.text.clone()).unwrap_or_default();
+                self.copy(&text);
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.drag.take().is_some() => {
                 if let Some(pick) = self.clicked(mouse.column, mouse.row, size.width, size.height) {
                     return self.open_picker(pick, None);
                 }
@@ -657,13 +700,6 @@ pub(crate) fn find_in_history<'a>(history: &'a [String], query: &str, skip: usiz
     history.iter().rev().filter(|line| line.contains(query)).nth(skip)
 }
 
-fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut out = std::io::stdout();
-    write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
-    out.flush()
-}
-
 /// Base64: every 3 bytes become 4 letters from this alphabet; "=" fills the end.
 fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -736,7 +772,7 @@ fn main() -> io::Result<()> {
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture)?; // clicks and the wheel
     ui::window_background(&app.theme);
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora Terminal"))?; // the tab's name
-    // The first time (or after a new install), make the icon and shortcuts.
+    // The first time (or after a new install), make the icon and shortcuts in the theme's colours.
     if !logo::icon_path(&app.theme).exists() {
         setup::install(&app.theme, false); // icon, shortcuts, profile and the Installed apps entry
     }

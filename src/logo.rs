@@ -284,11 +284,11 @@ pub(crate) fn update_icons(theme: &str, wait: bool) -> std::path::PathBuf {
     let home = crate::commands::home();
     let profile = serde_json::json!({ "profiles": [{
         "guid": "{6f1d3c2a-8b47-4e1f-9a2d-56656c6f7261}",
-        "name": "Velora",
+        "name": "Velora Terminal",
         "commandline": crate::setup::exe(),
         "startingDirectory": home.join("rust-practice"),
         "icon": icon,
-        "tabTitle": "Velora",
+        "tabTitle": "Velora Terminal",
         "suppressApplicationTitle": true,
     }]});
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -300,10 +300,10 @@ pub(crate) fn update_icons(theme: &str, wait: bool) -> std::path::PathBuf {
     // PowerShell makes the shortcuts. A new icon path is what makes Windows show the new colour.
     let script = format!(
         "$s = New-Object -ComObject WScript.Shell
-foreach ($p in @(([Environment]::GetFolderPath('Desktop') + '\\Velora.lnk'), ($env:APPDATA + '\\Microsoft\\Windows\\Start Menu\\Programs\\Velora.lnk'))) {{
+foreach ($p in @(([Environment]::GetFolderPath('Desktop') + '\\Velora Terminal.lnk'), ($env:APPDATA + '\\Microsoft\\Windows\\Start Menu\\Programs\\Velora Terminal.lnk'))) {{
   $l = $s.CreateShortcut($p)
   $l.TargetPath = $env:LOCALAPPDATA + '\\Microsoft\\WindowsApps\\wt.exe'
-  $l.Arguments = '-p \"Velora\" \"{exe}\"'
+  $l.Arguments = '-p \"Velora Terminal\" \"{exe}\"'
   $l.WorkingDirectory = $env:USERPROFILE + '\\rust-practice'
   $l.IconLocation = '{}' + ',0'
   $l.Save()

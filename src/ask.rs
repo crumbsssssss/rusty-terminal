@@ -1,4 +1,4 @@
-// askclaude: asks Claude a question from inside Velora.
+// askclaude: asks Claude a question from inside Velora Terminal.
 // First a small picker chooses the model and effort, then `claude -p` runs in the background
 // and its answer streams in, word by word, like in Claude Code.
 

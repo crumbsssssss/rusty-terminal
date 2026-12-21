@@ -1,4 +1,4 @@
-// Velora: a small Rust-flavoured terminal app (a TUI) with
+// Velora Terminal: a small Rust-flavoured terminal app (a TUI) with
 // cargo shortcuts, and /claude to jump into Claude Code and back.
 //
 // Files: main.rs (the app and its key loop), ui.rs (how it looks), commands.rs (what commands do),
@@ -42,7 +42,7 @@ struct App {
     logo_drawn: Option<(u16, u16)>, // where it was last drawn
     logo_dirty: bool,               // the picture must be drawn again (new theme, resize, back from Claude)
     logo_cache: (String, String),
-    logo_pixels: usize,             // the logo picture's size: as tall as 2 of the 3 header lines
+    logo_pixels: usize,             // the logo picture's size: as tall as the 3 header lines
     logo_columns: u16,              // the columns it covers, plus one space before the text   // (theme, its sixel picture), so it is made once per theme
     cursor_spot: (u16, u16),        // where the input cursor is, to put it back after the picture
     list_area: Option<ratatui::layout::Rect>, // the command list on screen, for the mouse wheel
@@ -93,8 +93,8 @@ impl App {
             logo_drawn: None,
             logo_dirty: true,
             logo_cache: (String::new(), String::new()),
-            logo_pixels: 40,
-            logo_columns: 5,
+            logo_pixels: 60,
+            logo_columns: 7,
             cursor_spot: (0, 0),
             list_area: None,
             clickable: Vec::new(),
@@ -127,7 +127,7 @@ impl App {
         // The first time, a short guide; after that a one-line welcome.
         let welcomed = commands::data_dir().join("welcomed");
         if welcomed.exists() {
-            app.say("Welcome to Velora! Type help to see the commands.", ACCENT);
+            app.say("Welcome to Velora Terminal! Type help to see the commands.", ACCENT);
         } else {
             app.guide();
             let _ = std::fs::create_dir_all(commands::data_dir());
@@ -472,7 +472,7 @@ impl App {
             use ratatui::crossterm::cursor::MoveTo;
             use std::io::Write;
             if self.logo_cache.0 != self.theme || self.logo_cache.1.is_empty() {
-                self.logo_cache = (self.theme.clone(), logo::sixel(&self.theme, self.logo_pixels, self.logo_pixels / 4));
+                self.logo_cache = (self.theme.clone(), logo::sixel(&self.theme, self.logo_pixels, 0));
             }
             let (x, y) = self.logo_at.unwrap_or_default();
             let mut out = io::stdout();
@@ -485,11 +485,11 @@ impl App {
         Ok(())
     }
 
-    /// Sizes the logo from the real letter size: as tall as 2 lines, in the middle of the 3 header lines.
+    /// Sizes the logo from the real letter size: as tall as the 3 header lines.
     fn fit_logo(&mut self) {
         let answer = cell_pixels();
         let (width, height) = answer.unwrap_or((10, 20)); // a usual size if the terminal won't say
-        let size = 2 * height as usize;
+        let size = 3 * height as usize;
         let columns = size.div_ceil(width as usize) as u16 + 1;
         if (size, columns) != (self.logo_pixels, self.logo_columns) {
             self.logo_pixels = size;
@@ -735,7 +735,7 @@ fn main() -> io::Result<()> {
     let mut terminal = ratatui::init();
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture)?; // clicks and the wheel
     ui::window_background(&app.theme);
-    ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora"))?; // the tab's name
+    ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora Terminal"))?; // the tab's name
     // The first time (or after a new install), make the icon and shortcuts in the theme's colours.
     if !logo::icon_path(&app.theme).exists() {
         setup::install(&app.theme, false); // icon, shortcuts, profile and the Installed apps entry

@@ -1,14 +1,14 @@
 ![Velora](docs/banner.png)
 
-# Velora
+# Velora Terminal
 
 A Windows terminal made for learning Rust: friendly errors, 16 themes, and Claude to help when you're stuck.
 
-![Velora after a failed run, with "Ask Claude about this"](docs/screenshot.png)
+![Velora Terminal after a failed run, with "Ask Claude about this"](docs/screenshot.png)
 
 ## Download
 
-Get the setup .exe from the **[latest release](https://github.com/crumbsssssss/velora/releases/latest)** and double-click it.
+Get the setup .exe from the **[latest release](https://github.com/crumbsssssss/velora-terminal/releases/latest)** and double-click it.
 The setup page installs Velora, makes a desktop shortcut and checks for Rust and Claude Code.
 
 - Windows may say "Windows protected your PC" because the file isn't signed: click **More info → Run anyway**.

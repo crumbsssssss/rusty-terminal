@@ -17,7 +17,7 @@ use ratatui::widgets::{Gauge, Paragraph};
 use crate::ui::{ACCENT, BLUE, ERROR, TEXT};
 
 /// Where new versions are published (GitHub Releases).
-const REPO: &str = "crumbsssssss/velora";
+const REPO: &str = "crumbsssssss/velora-terminal";
 const DIM: Color = Color::Rgb(136, 136, 136);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,9 +134,9 @@ fn megabytes(bytes: u64) -> String {
 /// The caller has already left Velora's screen, and comes back to it afterwards.
 pub(crate) fn run(theme: &str, release: &Release, demo: bool) -> io::Result<bool> {
     let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
-    let size = 2 * height as usize;
+    let size = 3 * height as usize;
     let columns = size.div_ceil(width as usize) as u16 + 1;
-    let picture = crate::logo::sixel(theme, size, height as usize);
+    let picture = crate::logo::sixel(theme, size, 0);
     let mut terminal = ratatui::init();
     let result = pages(&mut terminal, &picture, columns, release, demo);
     ratatui::restore();
@@ -194,7 +194,7 @@ fn show_changelog(terminal: &mut ratatui::DefaultTerminal, picture: &str, column
     loop {
         let mut last = 0; // how far it can scroll
         terminal.draw(|frame| {
-            header(frame, columns, "Velora changelog");
+            header(frame, columns, "Velora Terminal changelog");
             let area = frame.area();
             let room = Rect { y: 4, height: area.height.saturating_sub(6), ..area };
             last = (text.line_count(room.width) as u16).saturating_sub(room.height);
@@ -234,7 +234,7 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
     let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
     loop {
         terminal.draw(|frame| {
-            header(frame, columns, "Velora update");
+            header(frame, columns, "Velora Terminal update");
             let area = frame.area();
             frame.render_widget(Paragraph::new(choices(release, choice)), Rect { y: 4, height: area.height.saturating_sub(4), ..area });
         })?;
@@ -285,7 +285,7 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
         .spawn()?;
     let progress = |terminal: &mut ratatui::DefaultTerminal, got: u64, message: &str, color: Color| {
         terminal.draw(|frame| {
-            header(frame, columns, "Velora update");
+            header(frame, columns, "Velora Terminal update");
             let area = frame.area();
             let ratio = (got as f64 / release.size.max(1) as f64).min(1.0);
             let title = Line::from(format!("  Downloading v{}…", release.version)).fg(TEXT);

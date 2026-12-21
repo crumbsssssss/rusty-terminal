@@ -1,4 +1,4 @@
-// The look of Velora: colours and the screen layout.
+// The look of Velora Terminal: colours and the screen layout.
 // The style follows Claude Code's terminal screen: no boxes, just text on the terminal's dark background.
 
 use ratatui::Frame;
@@ -447,7 +447,7 @@ impl App {
         };
         let head = vec![
             Line::from(vec![
-                Span::from("Velora").fg(TEXT).bold(),
+                Span::from("Velora Terminal").fg(TEXT).bold(),
                 Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM),
             ]),
             Line::from(format!("{} · {} mode{spent}", self.rust_version, if self.claude_mode { "claude" } else { "rust" })).fg(DIM),
@@ -939,7 +939,7 @@ mod tests {
     // Draws the app on a 120x34 test screen and saves it as an SVG picture.
     fn save_preview(app: &mut crate::App, name: &str) {
         let theme = app.theme.clone();
-        save_drawing(name, &theme, 9, |frame| app.draw(frame));
+        save_drawing(name, &theme, 0, |frame| app.draw(frame));
     }
 
     // Draws anything on a 120x34 test screen and saves it as an SVG picture, with the logo `top` pixels down.
@@ -976,9 +976,9 @@ mod tests {
                 }
             }
         }
-        // The logo is 2 lines tall, like in the terminal; drawn from a bigger one so it stays sharp.
-        for (i, [r, g, b, solid]) in crate::logo::pixels(theme, 72).into_iter().enumerate().filter(|(_, p)| p[3] > 0) {
-            let (x, y) = ((i % 72) as f32 / 2.0, top as f32 + (i / 72) as f32 / 2.0);
+        // The logo is 3 lines tall, like in the terminal; drawn from a bigger one so it stays sharp.
+        for (i, [r, g, b, solid]) in crate::logo::pixels(theme, 108).into_iter().enumerate().filter(|(_, p)| p[3] > 0) {
+            let (x, y) = ((i % 108) as f32 / 2.0, top as f32 + (i / 108) as f32 / 2.0);
             svg += &format!("<rect x='{x}' y='{y}' width='.5' height='.5' fill='rgb({r},{g},{b})' fill-opacity='{:.2}' shape-rendering='crispEdges'/>\n", solid as f32 / 255.0);
         }
         svg += "</svg>\n";
@@ -1159,7 +1159,7 @@ mod tests {
         // The congratulations page, for each plan.
         for plan in ["pro", "max", "ultra"] {
             let (title, lines) = crate::plan::congrats_lines(plan);
-            save_drawing(&format!("10-congrats-{plan}"), "claude", 18, |frame| crate::setup::draw_page(frame, 5, &title, &lines));
+            save_drawing(&format!("10-congrats-{plan}"), "claude", 0, |frame| crate::setup::draw_page(frame, 7, &title, &lines));
         }
 
         // The update window and its changelog, with releases like GitHub's.
@@ -1169,8 +1169,8 @@ mod tests {
                 "assets": [{"name": "Velora-Setup.exe", "size": 1_404_000, "browser_download_url": "https://x"}]}))
             .collect();
         let release = crate::update::for_preview(&serde_json::Value::from(releases).to_string());
-        save_drawing("12-update", "claude", 18, |frame| crate::setup::draw_page(frame, 5, "Velora update", &crate::update::choices(&release, 1)));
-        save_drawing("12-changelog", "claude", 18, |frame| crate::setup::draw_page(frame, 5, "Velora changelog", &crate::update::changelog(&release)));
+        save_drawing("12-update", "claude", 0, |frame| crate::setup::draw_page(frame, 7, "Velora Terminal update", &crate::update::choices(&release, 1)));
+        save_drawing("12-changelog", "claude", 0, |frame| crate::setup::draw_page(frame, 7, "Velora Terminal changelog", &crate::update::changelog(&release)));
 
         // Fable on Claude Pro: grey, and it says why.
         app.lines.clear();

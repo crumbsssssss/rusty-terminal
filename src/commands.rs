@@ -1,4 +1,4 @@
-// What Velora's commands do: parsing what you type, running it,
+// What Velora Terminal's commands do: parsing what you type, running it,
 // Claude mode, and the /rust hook.
 
 use std::io;
@@ -52,8 +52,8 @@ const PROGRAMS: [(&str, &str, Option<&str>); 21] = [
 pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("help", "", "Show all the commands"),
     ("clear", "", "Clear the screen"),
-    ("exit", "", "Close Velora"),
-    ("quit", "", "Close Velora"),
+    ("exit", "", "Close Velora Terminal"),
+    ("quit", "", "Close Velora Terminal"),
     ("book", "", "Open your Rust Academy book"),
     ("claude", "", "Open Claude Code here (type rust there to come back)"),
     ("remote", "on/off", "Use Claude from your phone or claude.ai (Velora stays open)"),
@@ -92,7 +92,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("share", "", "Zip your project to send to a friend (without target)"),
     ("github", "", "Open Velora's open-source code on GitHub"),
     ("changelog", "", "What is new in each version"),
-    ("credits", "", "Who made Velora"),
+    ("credits", "", "Who made Velora Terminal"),
     ("update", "", "Get the newest version of Velora"),
     ("guide", "", "Show the first-time guide again"),
     ("why", "", "Claude explains your last error simply, without fixing it for you"),
@@ -257,7 +257,7 @@ pub(crate) const HELP: &[&str] = &[
     "  share             zip your project for a friend (without the big target folder)",
     "  github            open Velora's open-source code on GitHub",
     "  changelog         what is new in each version",
-    "  credits           who made Velora",
+    "  credits           who made Velora Terminal",
     "  update            get the newest version of Velora",
     "  guide             show the first-time guide again",
     "  why               Claude explains your last error in simple words (you fix it)",
@@ -428,7 +428,7 @@ fn append_note(path: &Path, text: &str) -> io::Result<()> {
     writeln!(file, "{}- {text}", if needs_newline { "\n" } else { "" })
 }
 
-/// Velora's own folder, where the log for Claude and the /rust flag live.
+/// Velora Terminal's own folder, where the log for Claude and the /rust flag live.
 /// Is Claude Code on this computer? (claude.exe in the usual place or on the PATH.)
 /// The "color" list: each of your colours, written in that colour (too-dark ones in gray, to stay readable).
 pub(crate) fn color_lines() -> Vec<(String, Color)> {
@@ -471,7 +471,7 @@ impl App {
     /// The first-time guide: how to start with Rust here, and how Claude can help.
     pub(crate) fn guide(&mut self) {
         let lines = [
-            "Welcome to Velora, a terminal made for learning Rust!",
+            "Welcome to Velora Terminal, a terminal made for learning Rust!",
             "",
             "Make your first Rust program in 3 steps:",
             "  1. new hello    makes a project called hello",
@@ -506,7 +506,7 @@ pub(crate) fn log(line: &str) {
 
 /// What changed in each version, newest first (shown by `changelog`).
 pub(crate) const CHANGELOG: [(&str, &[&str]); 27] = [
-    ("2.0.0", &["Rusty Terminal is now called Velora, with a new V logo", "logo: use any picture as the logo", "The update window can show the whole changelog", "Click rust mode or claude mode to switch", "Fable models are grey and locked on Claude Pro (they need Max or Ultra)"]),
+    ("2.0.0", &["Rusty Terminal is now called Velora Terminal, with a new V logo", "logo: use any picture as the logo", "The update window can show the whole changelog", "Click rust mode or claude mode to switch", "Fable models are grey and locked on Claude Pro (they need Max or Ultra)"]),
     ("1.11.3", &["Other apps (like Chrome) no longer end up under Velora's taskbar icon", "The taskbar shows your own logo colours with theme mine"]),
     ("1.11.2", &["rust mode and claude mode have their own colours", "The top shows the tokens and money used since you opened Velora", "An answer's price no longer includes the older questions in the chat"]),
     ("1.11.1", &["Opus 5.6 and Sonnet 5.6 replace Opus 5.5 and Sonnet 5.5"]),
@@ -532,7 +532,7 @@ pub(crate) const CHANGELOG: [(&str, &[&str]); 27] = [
     ("1.3.4", &["Themes, Ctrl+R history search, and click an error's --> line to open the file in VS Code"]),
     ("1.3", &["Click everything: commands, lists, the input and the model and effort", "why: Claude explains your last error simply", "Claude's star spinner, smoother"]),
     ("1.2", &["Red errors with an x, did-you-mean, simpler syntax", "ultracode and fastmode, usage with your 5-hour and weekly limits", "ask remembers your model, effort and the chat"]),
-    ("1.0", &["Velora: a terminal for learning Rust, with Claude to help"]),
+    ("1.0", &["Velora Terminal: a terminal for learning Rust, with Claude to help"]),
 ];
 
 pub(crate) fn data_dir() -> PathBuf {
@@ -569,7 +569,7 @@ impl App {
             Action::Why => self.ask_claude(WHY),
             Action::Guide => self.guide(),
             Action::Changelog => {
-                self.say("What's new in Velora (newest first):", ACCENT);
+                self.say("What's new in Velora Terminal (newest first):", ACCENT);
                 for (version, changes) in CHANGELOG {
                     self.say(&format!("v{version}"), BLUE);
                     changes.iter().for_each(|change| self.say(&format!("  • {change}"), Color::White));
@@ -596,10 +596,10 @@ impl App {
                 }
             }
             Action::Credits => {
-                self.say(concat!("Velora v", env!("CARGO_PKG_VERSION")), ACCENT);
+                self.say(concat!("Velora Terminal v", env!("CARGO_PKG_VERSION")), ACCENT);
                 self.say("Made by Crumbs, who built everything.", ACCENT);
                 self.say("A terminal for learning Rust, with Claude to help when you get stuck.", ACCENT);
-                self.say("Open source on GitHub: https://github.com/crumbsssssss/velora", ACCENT);
+                self.say("Open source on GitHub: https://github.com/crumbsssssss/velora-terminal", ACCENT);
             }
             Action::Theme(name) => match crate::ui::THEMES.iter().find(|(theme, _)| *theme == name) {
                 Some((theme, _)) => {
@@ -645,7 +645,7 @@ impl App {
             Action::Share => self.share(),
             Action::GitHub => {
                 // Windows' own way to open a link in your usual browser.
-                let link = concat!("https://github.com/", "crumbsssssss/velora");
+                let link = concat!("https://github.com/", "crumbsssssss/velora-terminal");
                 match Command::new("rundll32").args(["url.dll,FileProtocolHandler", link]).spawn() {
                     Ok(_) => self.say(&format!("Opening {link} in your browser… Velora is open source (MIT licence)."), ACCENT),
                     Err(e) => self.say(&format!("x Could not open the link: {e}"), ERROR),
@@ -735,7 +735,7 @@ impl App {
     }
 
     /// Claude mode: Claude Code (with all its own commands) takes over this window.
-    /// Typing velora (or /exit) in Claude brings Velora back.
+    /// Typing velora (or /exit) in Claude brings Velora Terminal back.
     /// Switches to a theme: the screen, the window, the logo, the icons and the taskbar button.
     fn use_theme(&mut self, theme: &str) {
         self.theme = theme.to_string();
@@ -819,7 +819,7 @@ impl App {
         *terminal = ratatui::init();
         let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
         crate::ui::window_background(&self.theme);
-        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora"));
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora Terminal"));
         self.logo_dirty = true;
         terminal.clear()
     }
@@ -837,7 +837,7 @@ impl App {
         std::fs::write(&log, text)?;
 
         let note = format!(
-            "The user switched here from Velora, their Rust terminal app (\"rust mode\"). Everything it \
+            "The user switched here from Velora Terminal, their Rust terminal app (\"rust mode\"). Everything it \
              showed this session (their commands and output, including compiler errors) is in {}. Read that \
              file when they ask about what happened there. They are learning Rust: explain simply. To go back to rust mode \
              they type velora or /velora (or /exit).",
@@ -897,7 +897,7 @@ impl App {
         *terminal = ratatui::init();
         let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
         crate::ui::window_background(&self.theme);
-        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora"));
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora Terminal"));
         self.logo_dirty = true; // the screen was cleared, so the logo picture too
         terminal.clear()?;
         // Throw away keys pressed while Claude was closing, so they don't land in the input box.
@@ -961,7 +961,7 @@ pub(crate) fn status_line() -> io::Result<()> {
     let mut text = String::new();
     io::Read::read_to_string(&mut io::stdin(), &mut text)?;
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let mut line = String::from("Velora · type velora to go back");
+    let mut line = String::from("Velora Terminal · type velora to go back");
     let window = &json["context_window"];
     if let (Some(input), Some(output)) = (window["total_input_tokens"].as_u64(), window["total_output_tokens"].as_u64()) {
         line += &format!(" · {} tokens", input + output);
@@ -983,7 +983,7 @@ pub(crate) fn status_line() -> io::Result<()> {
 }
 
 /// Run by Claude Code's hook (see open_claude) each time a prompt is sent in Claude mode.
-/// On rust it leaves a flag for Velora and blocks the prompt (exit code 2), so no message reaches Claude.
+/// On rust it leaves a flag for Velora Terminal and blocks the prompt (exit code 2), so no message reaches Claude.
 pub(crate) fn rust_hook() -> io::Result<()> {
     let mut json = String::new();
     io::Read::read_to_string(&mut io::stdin(), &mut json)?;

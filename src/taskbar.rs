@@ -106,7 +106,7 @@ fn set_identity(hwnd: Hwnd, icon: Option<&str>) {
     let values: [(u32, Option<String>); 4] = [
         (RELAUNCH_COMMAND, icon.map(|_| command)),
         (RELAUNCH_ICON, icon.map(|icon| format!("{icon},0"))),
-        (RELAUNCH_NAME, icon.map(|_| "Velora".to_string())),
+        (RELAUNCH_NAME, icon.map(|_| "Velora Terminal".to_string())),
         (APP_ID, icon.map(|_| "Crumbs.Velora".to_string())), // last: this one moves the button
     ];
     unsafe {

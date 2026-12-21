@@ -21,7 +21,7 @@ const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vel
 /// builds it), otherwise in the user's Programs folder (from Velora-Setup.exe).
 pub(crate) fn exe() -> PathBuf {
     let cargo = home().join(".cargo").join("bin").join("velora.exe");
-    if cargo.exists() { cargo } else { local_app_data().join("Programs").join("Velora").join("velora.exe") }
+    if cargo.exists() { cargo } else { local_app_data().join("Programs").join("Velora Terminal").join("velora.exe") }
 }
 
 /// Is this program the installed copy? If not (say, a Setup.exe in Downloads), it should set up.
@@ -111,12 +111,12 @@ fn local_app_data() -> PathBuf {
 
 fn start_menu_shortcut() -> PathBuf {
     let roaming = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming"));
-    roaming.join(r"Microsoft\Windows\Start Menu\Programs\Velora.lnk")
+    roaming.join(r"Microsoft\Windows\Start Menu\Programs\Velora Terminal.lnk")
 }
 
 /// The desktop is in OneDrive on many computers, so look in both places.
 fn desktop_shortcuts() -> Vec<PathBuf> {
-    ["OneDrive\\Desktop", "Desktop"].iter().map(|dir| home().join(dir).join("Velora.lnk")).collect()
+    ["OneDrive\\Desktop", "Desktop"].iter().map(|dir| home().join(dir).join("Velora Terminal.lnk")).collect()
 }
 
 fn profile_folder() -> PathBuf {
@@ -135,12 +135,12 @@ fn reg_add(name: &str, kind: &str, data: &str) -> bool {
 /// Adds Velora to Windows "Installed apps", with an Uninstall button that opens the uninstall page.
 pub(crate) fn register(icon: &str) -> bool {
     let wt = local_app_data().join(r"Microsoft\WindowsApps\wt.exe");
-    let uninstall = format!("\"{}\" -p \"Velora\" \"{}\" --uninstall", wt.display(), exe().display());
+    let uninstall = format!("\"{}\" -p \"Velora Terminal\" \"{}\" --uninstall", wt.display(), exe().display());
     let bin = exe().parent().map(|dir| dir.display().to_string()).unwrap_or_default();
     [
-        ("DisplayName", "REG_SZ", "Velora"),
+        ("DisplayName", "REG_SZ", "Velora Terminal"),
         ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")),
-        ("Publisher", "REG_SZ", "Velora"),
+        ("Publisher", "REG_SZ", "Velora Terminal"),
         ("DisplayIcon", "REG_SZ", icon),
         ("InstallLocation", "REG_SZ", &bin),
         ("UninstallString", "REG_SZ", &uninstall),
@@ -188,7 +188,7 @@ fn found() -> Vec<(bool, &'static str, String)> {
 fn check(ok: bool, name: &str, detail: &str) -> Line<'static> {
     Line::from(vec![
         Span::from(if ok { "  ✓ " } else { "  x " }).fg(if ok { BLUE } else { ERROR }),
-        Span::from(format!("{name:<14}")).fg(TEXT),
+        Span::from(format!("{name:<16}")).fg(TEXT),
         Span::from(detail.to_string()).fg(DIM),
     ])
 }
@@ -208,9 +208,9 @@ pub(crate) fn draw_page(frame: &mut ratatui::Frame, columns: u16, title: &str, l
 pub(crate) fn page(theme: &str, title: &str, lines: &[Line<'static>], keys: &[KeyCode]) -> io::Result<KeyCode> {
     let mut terminal = ratatui::init();
     let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
-    let size = 2 * height as usize;
+    let size = 3 * height as usize;
     let columns = size.div_ceil(width as usize) as u16 + 1;
-    let picture = crate::logo::sixel(theme, size, height as usize); // next to the title, on lines 2 and 3
+    let picture = crate::logo::sixel(theme, size, 0);
     let mut drawn = false;
     let key = loop {
         terminal.draw(|frame| draw_page(frame, columns, title, lines))?;
@@ -252,21 +252,21 @@ pub(crate) fn setup() -> io::Result<bool> {
         },
         check(projects.exists(), "Projects", &format!("your Rust projects go in {}", projects.display())),
         check(true, "Icon", "in your theme's colours (it changes when you change the theme)"),
-        check(desktop, "Desktop", "shortcut \"Velora\" with its logo"),
-        check(start_menu_shortcut().exists(), "Start menu", "search for Velora"),
-        check(profile_folder().join("velora.json").exists(), "Terminal", "Windows Terminal profile, its tab says Velora"),
+        check(desktop, "Desktop", "shortcut \"Velora Terminal\" with its logo"),
+        check(start_menu_shortcut().exists(), "Start menu", "search for Velora Terminal"),
+        check(profile_folder().join("velora.json").exists(), "Terminal", "Windows Terminal profile, its tab says Velora Terminal"),
         check(registered, "Installed apps", "uninstall Velora from Windows Settings like any app"),
         Line::from(""),
         Line::from("  Found on this computer:").fg(ACCENT).bold(),
     ];
     lines.extend(found().iter().map(|(ok, name, detail)| check(*ok, name, detail)));
-    lines.extend([Line::from(""), Line::from("  Enter  open Velora     Esc  close").fg(DIM)]);
-    if page(&theme, "Velora setup", &lines, &[KeyCode::Enter, KeyCode::Esc])? != KeyCode::Enter {
+    lines.extend([Line::from(""), Line::from("  Enter  open Velora Terminal     Esc  close").fg(DIM)]);
+    if page(&theme, "Velora Terminal setup", &lines, &[KeyCode::Enter, KeyCode::Esc])? != KeyCode::Enter {
         return Ok(false);
     }
     // Open the installed Velora in Windows Terminal with its profile; if that fails, run it right here.
     let wt = local_app_data().join(r"Microsoft\WindowsApps\wt.exe");
-    let opened = Command::new(wt).arg("-p").arg("Velora").arg(exe()).spawn();
+    let opened = Command::new(wt).arg("-p").arg("Velora Terminal").arg(exe()).spawn();
     Ok(opened.is_err())
 }
 
@@ -278,19 +278,19 @@ pub(crate) fn uninstall() -> io::Result<()> {
     loop {
         let notes = if keep_notes { "kept (press D to delete them too)" } else { "deleted too (press D to keep them)" };
         let lines = vec![
-            Line::from("  Uninstall Velora?").fg(ACCENT).bold(),
+            Line::from("  Uninstall Velora Terminal?").fg(ACCENT).bold(),
             Line::from(""),
             Line::from("  This removes:").fg(TEXT),
             Line::from("    • the desktop and Start menu shortcuts").fg(DIM),
             Line::from("    • the Windows Terminal profile").fg(DIM),
-            Line::from("    • Velora itself, and its Installed apps entry").fg(DIM),
+            Line::from("    • Velora Terminal itself, and its Installed apps entry").fg(DIM),
             Line::from(format!("    • your Velora settings, chat and notes: {notes}")).fg(DIM),
             Line::from(""),
             Line::from(format!("  Your Rust projects in {} are not touched.", home().join("rust-practice").display())).fg(BLUE),
             Line::from(""),
             Line::from("  Enter  uninstall     D  keep or delete notes     Esc  cancel").fg(DIM),
         ];
-        match page(&theme, "Velora", &lines, &[KeyCode::Enter, KeyCode::Esc, KeyCode::Char('d'), KeyCode::Char('D')])? {
+        match page(&theme, "Velora Terminal", &lines, &[KeyCode::Enter, KeyCode::Esc, KeyCode::Char('d'), KeyCode::Char('D')])? {
             KeyCode::Enter => break,
             KeyCode::Esc => return Ok(()),
             _ => keep_notes = !keep_notes,
@@ -312,14 +312,14 @@ pub(crate) fn uninstall() -> io::Result<()> {
         done.push(check(std::fs::remove_dir_all(data_dir()).is_ok(), "Notes", "settings, chat and notes deleted"));
     }
     done.push(check(true, "Program", "is removed as soon as this window closes"));
-    let mut lines = vec![Line::from("  Velora is uninstalled. Bye, and keep learning Rust!").fg(ACCENT).bold(), Line::from("")];
+    let mut lines = vec![Line::from("  Velora Terminal is uninstalled. Bye, and keep learning Rust!").fg(ACCENT).bold(), Line::from("")];
     lines.extend(done);
     lines.extend([Line::from(""), Line::from("  Press Enter to close.").fg(DIM)]);
-    page(&theme, "Velora", &lines, &[KeyCode::Enter, KeyCode::Esc])?;
+    page(&theme, "Velora Terminal", &lines, &[KeyCode::Enter, KeyCode::Esc])?;
 
     // A running program can't delete itself, so a helper waits a moment and then removes it.
     let dir = exe().parent().map(|dir| dir.display().to_string()).unwrap_or_default();
-    let script = if dir.ends_with("Velora") {
+    let script = if dir.ends_with("Velora Terminal") {
         format!("timeout /t 2 /nobreak >nul & rmdir /s /q \"{dir}\"") // its own folder in Programs
     } else {
         format!("timeout /t 2 /nobreak >nul & cargo uninstall velora >nul 2>&1 & del /f /q \"{}\" \"{dir}\\velora.old*.exe\" >nul 2>&1", exe().display())

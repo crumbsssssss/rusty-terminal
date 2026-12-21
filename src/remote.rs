@@ -57,11 +57,11 @@ fn tell(text: &str, ok: bool) {
 pub(crate) fn start() {
     let Ok(folder) = claude_dir() else { return tell("Could not make a folder for Claude.", false) };
     std::thread::spawn(move || {
-        let printed = claude(&["--bg", "--remote-control", "Velora"], &folder);
+        let printed = claude(&["--bg", "--remote-control", "Velora Terminal"], &folder);
         match read_id(&printed) {
             Some(id) => {
                 let _ = std::fs::write(id_path(), &id);
-                tell("Remote Control is on. Open claude.ai/code or the Claude app on your phone and pick \"Velora\". Type remote off to stop it.", true);
+                tell("Remote Control is on. Open claude.ai/code or the Claude app on your phone and pick \"Velora Terminal\". Type remote off to stop it.", true);
             }
             None if printed.contains("not trusted") => {
                 tell("Claude doesn't trust this folder yet. Type claude once, say yes to its question, then try remote again.", false)

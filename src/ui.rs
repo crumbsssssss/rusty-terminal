@@ -884,16 +884,12 @@ impl App {
                 let picked = i == picker.selected;
                 let locked = crate::plan::locked(name); // grey: this plan can't use it
                 let about = if picker.pick == Pick::Effort { about.as_str() } else { "" }; // a model is just its name
-                // Who should answer: each one in its own colour. Claude's models are Claude's, and ChatGPT's are Codex's.
+                // Who should answer: each one in its own colour.
                 let own = match picker.pick {
                     Pick::Who if i < 2 => Some(ai_colour([Ai::Claude, Ai::Codex][i])),
                     _ => None,
                 };
-                let colour = match picker.pick {
-                    Pick::Model | Pick::OtherModel => CLAUDE,
-                    Pick::ChatGpt => CODEX,
-                    _ => own.unwrap_or(BLUE),
-                };
+                let colour = own.unwrap_or(BLUE);
                 let style = if locked { Style::new().fg(GREY) } else { row_style(picked, colour).fg(if picked { colour } else { own.unwrap_or(TEXT) }) };
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
@@ -930,7 +926,7 @@ impl App {
                 let row = Rect { y: card.y + 1 + lines.len() as u16, height: 1 + u16::from(!about.is_empty()), ..card };
                 self.clickable.push((row, Click::QuestionRow(i)));
                 let row = format!("{}{}. {label}", if picked { " ❯ " } else { "   " }, i + 1);
-                lines.push(Line::styled(row, row_style(picked, ai_colour(self.asked))));
+                lines.push(Line::styled(row, row_style(picked, BLUE)));
                 if !about.is_empty() {
                     lines.push(Line::from(format!("      {about}")).fg(DIM));
                 }
@@ -975,7 +971,7 @@ impl App {
                 let picked = i == approval.selected;
                 self.clickable.push((Rect { y: card.y + 1 + lines.len() as u16, height: 1, ..card }, Click::ApprovalRow(i)));
                 let row = format!("{}{}. {label}", if picked { " ❯ " } else { "   " }, i + 1);
-                lines.push(Line::styled(row, row_style(picked, ai_colour(self.asked))));
+                lines.push(Line::styled(row, row_style(picked, BLUE)));
             }
             lines.extend([Line::from(""), Line::from(format!(" Enter to select · ↑/↓ to navigate · {}1-3 to pick · Esc to say no", if approval.pages > 1 { "←/→ other page · " } else { "" })).fg(DIM)]);
             let block = ratatui::widgets::Block::bordered()

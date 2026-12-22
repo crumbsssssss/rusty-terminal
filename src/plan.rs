@@ -1,6 +1,7 @@
 //! Is Claude here? Velora shows its Claude features only to people with Claude Code and a paid
 //! Claude plan (Pro, Max or Ultra), and congratulates you when you get one or move up.
 //! It asks Claude Code (`claude auth status`) and reads only the plan, never your email.
+//! Without a paid plan Claude Code doesn't work, but the Claude app does, with Haiku and Sonnet: then questions open there.
 
 use std::io;
 use std::process::{Command, Stdio};
@@ -16,8 +17,13 @@ use crate::ui::{ACCENT, BLUE, TEXT};
 
 static READY: AtomicBool = AtomicBool::new(false);
 static PRO: AtomicBool = AtomicBool::new(false);
+static IN_APP: AtomicBool = AtomicBool::new(false);
+/// What claude-plan.txt says with the Claude app and no paid plan.
+pub(crate) const APP: &str = "app";
 #[cfg(test)]
 thread_local! { pub(crate) static TEST_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static TEST_APP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// A plan to congratulate you on, once the check finds you got it (or moved up to it).
 static NEWS: Mutex<Option<String>> = Mutex::new(None);
 
@@ -46,15 +52,24 @@ pub(crate) fn ready() -> bool {
     READY.load(Ordering::Relaxed)
 }
 
-/// Claude Pro doesn't include the Fable models: they need Max or Ultra.
+/// No paid plan, but the Claude app is here: questions go there.
+pub(crate) fn app() -> bool {
+    #[cfg(test)]
+    return TEST_APP.get();
+    #[cfg(not(test))]
+    IN_APP.load(Ordering::Relaxed)
+}
+
+/// Claude Pro doesn't include the Fable models: they need Max or Ultra. Without a plan there's only the newest Haiku and Sonnet.
 pub(crate) fn locked(model: &str) -> bool {
-    model.starts_with("Fable") && PRO.load(Ordering::Relaxed)
+    (model.starts_with("Fable") && PRO.load(Ordering::Relaxed)) || (app() && ["Fable", "Opus", "Other models"].iter().any(|start| model.starts_with(start)))
 }
 
 /// Remembers what this plan can use.
 pub(crate) fn use_plan(plan: &str) {
     READY.store(rank(plan) > 0, Ordering::Relaxed);
     PRO.store(plan == "pro", Ordering::Relaxed);
+    IN_APP.store(plan == APP, Ordering::Relaxed);
 }
 
 fn saved() -> std::path::PathBuf {
@@ -83,11 +98,15 @@ pub(crate) fn check_in_background() {
     let before = std::fs::read_to_string(saved()).ok().map(|plan| plan.trim().to_string());
     use_plan(before.as_deref().unwrap_or(""));
     std::thread::spawn(move || {
-        let now = current();
+        let mut now = current();
+        if rank(&now) == 0 && crate::os::claude_app() {
+            now = APP.into();
+        }
         use_plan(&now);
         let _ = std::fs::write(saved(), &now);
         // Getting a plan, or moving up, is news (the first time Velora sees your plan too).
-        if rank(&now) > rank(before.as_deref().unwrap_or("")) {
+        let before = before.as_deref().unwrap_or("");
+        if rank(&now) > rank(before) || (now == APP && before != APP) {
             *NEWS.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
         }
     });

@@ -2,7 +2,7 @@
 
 # Velora Terminal
 
-A terminal for Windows, Linux and macOS, made for learning Rust (and Python): friendly errors, 16 themes, and Claude or ChatGPT to help when you're stuck.
+A terminal for Windows, Linux and macOS, made for learning Rust (and Python): friendly errors, 17 themes, and Claude or ChatGPT to help when you're stuck.
 
 ![Velora Terminal after a failed run, with "Ask Claude about this"](docs/screenshot.png)
 
@@ -36,7 +36,7 @@ On Linux and macOS, `~/.local/bin/velora --uninstall` removes it again.
 
 ### Everywhere
 
-- You need [Rust](https://rustup.rs). The Claude features (`ask`, `why`, Ask Claude) need [Claude Code](https://claude.com/claude-code) with a Claude Pro or Max plan.
+- You need [Rust](https://rustup.rs). The Claude features (`ask`, `why`, Ask Claude) need [Claude Code](https://claude.com/claude-code) with a Claude Pro or Max plan. Without a paid plan, Velora opens your question in the free Claude app instead, where you can use Haiku and Sonnet.
 - The ChatGPT features (`askcodex`, codex mode) need [Codex](https://openai.com/codex) signed in with ChatGPT. Without it they stay hidden.
 - Python mode needs [Python](https://www.python.org/downloads/).
 - Velora tells you when a new version is out. Type `update` to get it, or `downgrade` to go back to an older one.
@@ -47,10 +47,11 @@ On Linux and macOS, `~/.local/bin/velora --uninstall` removes it again.
 - `new`, `run`, `build`, `check`, `test` and the other cargo commands, with errors in plain red and a short summary
 - **Ask AI about this** under every error, and `why` to explain the last one. With both Claude and Codex, you pick who answers
 - Click everything: past commands, the `-->` line of an error opens the file in VS Code
-- 16 themes (`theme`), one with your own colours; the desktop and taskbar icon follow the theme
+- 17 themes (`theme`), one with your own colours; the desktop and taskbar icon follow the theme
 - `logo PICTURE` puts your own picture as the logo
 - Shift+Tab (or a click on the mode) goes through rust mode, python mode, claude mode and codex mode (only the ones you have). In claude and codex mode you just type to talk
 - Claude and Codex ask before they change a file or run a command, and `undo` takes the change back (`redo` makes it again). You can run other commands while they work; Esc twice stops them
+- Claude and Codex can work at the same time: ask one while the other is busy, or pick **Both, as a team**. They can send each other messages, and you see them (`Claude → Codex: …`)
 - `agents TASK` lets Claude or Codex put a few helper agents on a task at the same time. You see what each one does, and what they and the AI say to each other
 - Send more messages while they're busy: they wait and go when the answer is done. **send now** stops the answer and sends that one right away
 - Click a command to run it (in the Tab list, `help`, an answer, or one you ran before), and click any link, file or folder to open it

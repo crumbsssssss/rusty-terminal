@@ -2,7 +2,7 @@
 //! and adds Velora to Windows "Installed apps"; uninstalling it there opens `--uninstall`.
 
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -183,9 +183,6 @@ pub(crate) fn install(theme: &str, wait: bool) -> bool {
 /// What was found on this computer: (found, name, details).
 fn found() -> Vec<(bool, &'static str, String)> {
     let rust = Command::new("rustc").arg("--version").output().ok().filter(|out| out.status.success());
-    let packages = std::fs::read_dir(local_app_data().join("Packages")).into_iter().flatten().flatten();
-    let desktop_app = Path::new("/Applications/Claude.app").exists() || local_app_data().join(r"AnthropicClaude\claude.exe").exists()
-        || packages.into_iter().any(|entry| entry.file_name().to_string_lossy().to_lowercase().contains("claude"));
     let mut found = vec![
         match rust {
             Some(out) => (true, "Rust", String::from_utf8_lossy(&out.stdout).trim().to_string()),
@@ -200,7 +197,7 @@ fn found() -> Vec<(bool, &'static str, String)> {
         } else {
             (false, "Claude Code", "not found: with Claude Pro, install it and Velora can help you with Rust".into())
         },
-        if desktop_app { (true, "Claude app", "the Claude desktop app is installed".into()) } else { (false, "Claude app", "not installed (optional)".into()) },
+        if crate::os::claude_app() { (true, "Claude app", "without a paid plan, your questions open there (Haiku and Sonnet)".into()) } else { (false, "Claude app", "not installed (optional)".into()) },
     ];
     if crate::codex::program().is_some() {
         found.push((true, "Codex", "sign in to it and you get codex mode and the ChatGPT models".into()));

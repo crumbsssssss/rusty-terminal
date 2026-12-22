@@ -364,7 +364,7 @@ fn install(entry: &Entry, unpacked: &Unpacked) -> Result<Vec<String>, String> {
 }
 
 /// For a web address: "a b" -> "a%20b".
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 

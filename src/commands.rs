@@ -88,7 +88,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("pwd", "", "Show which folder you are in"),
     ("askclaude", "QUESTION", "Ask Claude; it sees your screen, files and notes"),
     ("askcodex", "QUESTION", "Ask Codex (ChatGPT); it sees your screen, files and notes"),
-    ("ask", "QUESTION", "Ask Claude or ChatGPT: the one whose model you picked"),
+    ("ask", "QUESTION", "Ask Claude, ChatGPT, or both at once as a team"),
     ("model", "", "Pick which model ask uses"),
     ("effort", "", "Pick how hard it thinks"),
     ("usage", "", "Show how much of your limits you used"),
@@ -340,7 +340,7 @@ pub(crate) const HELP: &[&str] = &[
     "  claude            open Claude Code (type rust there to come back)",
     "  codex             open Codex (type /quit there to come back)",
     "  remote  off       use Claude from your phone or claude.ai; remote off stops it",
-    "  ask QUESTION      ask Claude or ChatGPT; it sees your screen, files and notes",
+    "  ask QUESTION      ask Claude, ChatGPT or both at once; they see your screen, files and notes",
     "  askclaude  askcodex   the same, but you choose who answers",
     "  why               explains your last error in simple words (you fix it)",
     "  agents TASK       a few agents work on it together; agents alone shows what they said",
@@ -596,13 +596,17 @@ const AI_COMMANDS: &[&str] = &["ask", "model", "effort", "usage", "why", "agents
 /// Should this command be shown? (Claude's only with Claude, ChatGPT's only with Codex.)
 pub(crate) fn shown(name: &str) -> bool {
     let word = name.trim_start_matches('/').split(' ').next().unwrap_or("");
-    (crate::plan::ready() || !CLAUDE_COMMANDS.contains(&word)) && (crate::codex::ready() || !CODEX_COMMANDS.contains(&word)) && (any_ai() || !AI_COMMANDS.contains(&word))
+    let app = crate::plan::app(); // the free Claude app: only questions go there
+    (crate::plan::ready() || !CLAUDE_COMMANDS.contains(&word) || (app && ["claudemode", "askclaude"].contains(&word)))
+        && (crate::codex::ready() || !CODEX_COMMANDS.contains(&word))
+        && (crate::plan::ready() || crate::codex::ready() || !AI_COMMANDS.contains(&word) || (app && ["ask", "model", "why"].contains(&word)))
 }
 
 impl Action {
     /// What this needs and you don't have, as a line to show.
     fn missing(&self) -> Option<&'static str> {
         match self {
+            Action::Ask(Some(Ai::Claude), _) if crate::plan::app() => None,
             Action::Claude | Action::Remote(_) | Action::Ask(Some(Ai::Claude), _) | Action::Switch("ultracode", _) if !crate::plan::ready() => {
                 Some("That needs Claude Code and a Claude Pro, Max or Ultra plan: https://claude.com/pricing")
             }
@@ -662,7 +666,14 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 49] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 50] = [
+    ("2.5.0", &[
+        "Claude and ChatGPT can work at the same time. ask lets you pick one, or both as a team",
+        "They can talk to each other: you see it as Claude → Codex. After 6 messages they stop, to save your limits",
+        "No paid Claude plan? Velora sees that, and your questions open in the free Claude app, with Haiku or Sonnet",
+        "New theme: dev, a soft dark grey (#1C1D23)",
+        "Rust mode has its own colour now, a soft purple",
+    ]),
     ("2.4.0", &["downgrade: go back to an older version of Velora. Pick it from the list, or type it: downgrade 2.1.7"]),
     ("2.3.0", &[
         "agents TASK: Claude or Codex puts a few agents on it at the same time. You see what each one is doing",
@@ -750,6 +761,7 @@ impl App {
             Action::Clear => {
                 self.lines.clear();
                 (self.answer_end, self.answer_open) = (0, false);
+                self.other.iter_mut().for_each(|other| other.answer_end = 0);
             }
             Action::Rust if self.mode == crate::Mode::Rust => self.say("You're already in rust mode.", ACCENT),
             Action::Rust => {
@@ -1007,10 +1019,11 @@ impl App {
 
     /// The same for Claude or Codex, which can work next to your commands. Says so if it's busy.
     pub(crate) fn ai_busy(&mut self) -> bool {
-        if self.asking {
-            self.say(&format!("{} is still answering. Wait for it, or press Esc twice to stop it.", self.asked.name()), Color::LightRed);
+        let names = self.workers();
+        if !names.is_empty() {
+            self.say(&format!("{names} {} still answering. Wait, or press Esc twice to stop.", if names.contains(' ') { "are" } else { "is" }), Color::LightRed);
         }
-        self.asking
+        !names.is_empty()
     }
 
     /// notes: opens NOTES.md (made from a small template if missing) in the usual editor (Notepad on Windows).

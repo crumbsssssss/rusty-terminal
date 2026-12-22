@@ -92,8 +92,7 @@ impl App {
             while keep > first && self.lines[keep - 1].0.trim().is_empty() {
                 keep -= 1;
             }
-            self.lines.drain(keep..end);
-            self.answer_end = keep;
+            self.take_lines(keep, end);
             self.question = Some(card);
         }
     }

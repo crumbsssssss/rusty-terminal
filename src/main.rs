@@ -22,6 +22,7 @@ mod python_words;
 mod question;
 mod remote;
 mod setup;
+mod together;
 #[cfg(windows)]
 mod taskbar;
 /// Only Windows needs help with its taskbar button.
@@ -71,7 +72,7 @@ impl Mode {
     fn next(self) -> Mode {
         match self {
             Mode::Rust => Mode::Python,
-            Mode::Python if plan::ready() => Mode::Claude,
+            Mode::Python if plan::ready() || plan::app() => Mode::Claude,
             Mode::Python | Mode::Claude if codex::ready() => Mode::Codex,
             _ => Mode::Rust,
         }
@@ -146,6 +147,8 @@ struct App {
     answer_open: bool,      // the last answer line is unfinished: more text goes on its end
     waiting_messages: waiting::Waiting, // messages for an AI that is still busy
     run_next: Option<String>, // a command a click asked for, run by the main loop
+    other: Option<Box<together::Answer>>, // Claude and Codex both work: the one that isn't in front
+    mail: together::Mail, // what they say to each other
 }
 
 impl App {
@@ -220,6 +223,8 @@ impl App {
             waiting_messages: Default::default(),
             agents: Default::default(),
             run_next: None,
+            other: None,
+            mail: Default::default(),
         };
         // The first time, a short guide; after that a one-line welcome.
         let welcomed = commands::data_dir().join("welcomed");
@@ -240,9 +245,12 @@ impl App {
         if self.ai_talks {
             self.answer_end = end + 1;
         }
+        // The other AI's answer is further down: it moves too.
+        self.other.iter_mut().filter(|other| other.answer_end > end).for_each(|other| other.answer_end += 1);
         if self.lines.len() > 5000 {
             self.lines.drain(..1000); // keep memory small in very long sessions
             self.answer_end = self.answer_end.saturating_sub(1000);
+            self.other.iter_mut().for_each(|other| other.answer_end = other.answer_end.saturating_sub(1000));
         }
     }
 
@@ -269,16 +277,22 @@ impl App {
         self.esc_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1500))
     }
 
-    /// Esc a second time: stops the running command, or else the AI.
+    /// Esc a second time: stops the running command, or else the AI (both, if both work).
     fn stop_running(&mut self) {
         if let Some(running) = &mut self.running {
             running.stop();
             return self.say("(stopped)", Color::LightRed);
         }
         self.waiting_messages.pause();
+        self.stop_mail();
         self.stop_ai("(interrupted)");
+        if self.other.as_ref().is_some_and(|other| other.asking) {
+            self.swap_ais();
+            self.stop_ai("(interrupted)");
+        }
     }
 
+    /// Stops the AI in front.
     fn stop_ai(&mut self, why: &str) {
         if let Some(ai) = &mut self.ai_running {
             ai.stop();
@@ -335,7 +349,8 @@ impl App {
         self.agents.all_stop();
         self.waiting_messages.answer_done(code == 0);
         // What the answer used: tokens, money, and how full your limits are now.
-        let mut time = format!("* Worked for {:.1}s", self.ai_started.elapsed().as_secs_f32());
+        let name = if App::has_both() { format!("{} worked", self.asked.name()) } else { "Worked".into() };
+        let mut time = format!("* {name} for {:.1}s", self.ai_started.elapsed().as_secs_f32());
         if let Some((tokens, usd)) = self.cost.take() {
             time += &format!(" · {tokens} tokens");
             if let Some(usd) = usd {
@@ -346,13 +361,17 @@ impl App {
             time += &format!(" · {limits}");
         }
         if code == 0 {
+            self.find_letter(); // it said something to the other AI
             self.find_question(); // Claude asked you something: show it as a card
             if self.typing() {
                 self.question_waiting = self.question.take();
             }
         }
         self.say(&time, Color::DarkGray);
-        self.offer_undo();
+        // Both work: undo takes back what they did together.
+        if self.other.as_ref().is_none_or(|other| !other.asking) {
+            self.offer_undo();
+        }
         if code != 0
             && let Some(turn) = self.turn.take()
             && !turn.done
@@ -407,7 +426,11 @@ impl App {
         let mut edge_set = Instant::now();
         loop {
             self.show_output();
-            self.as_ai(Self::show_answer);
+            for _ in 0..2 {
+                self.as_ai(Self::show_answer);
+                self.swap_ais(); // Claude and Codex both work: twice, so they're back in place
+            }
+            self.pick_front();
             if !self.typing() {
                 if self.approval.is_none() && !self.approvals_waiting.is_empty() {
                     let next = self.approvals_waiting.remove(0);
@@ -428,7 +451,11 @@ impl App {
                 self.say(&text, if ok { ACCENT } else { ERROR });
             }
             // Just got Claude Pro, Max or Ultra? A page to celebrate, with what it unlocks.
-            if let Some(plan) = plan::take_news() {
+            let news = plan::take_news();
+            if news.as_deref() == Some(plan::APP) {
+                self.say("✓ Found the Claude app, without a paid Claude plan. So ask, why and claude mode open your question in the app,", ACCENT);
+                self.say("  with Haiku or Sonnet. Type model to pick one.", ACCENT);
+            } else if let Some(plan) = news {
                 let _ = execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
                 ratatui::restore();
                 plan::congratulate(&self.theme, &plan)?;
@@ -620,7 +647,7 @@ impl App {
                 }
                 // Still answering, and in its mode this is the next question: it waits in line. Enter on an empty box
                 // sends the first one now.
-                KeyCode::Enter if self.asking && self.mode.is_ai() && self.running.is_none() && !["undo", "redo", "agents"].contains(&self.input.trim()) => {
+                KeyCode::Enter if self.mode.is_ai() && self.works(self.ai()) && self.running.is_none() && !["undo", "redo", "agents"].contains(&self.input.trim()) => {
                     let text = std::mem::take(&mut self.input);
                     self.cursor = 0;
                     if text.trim().is_empty() {
@@ -628,6 +655,7 @@ impl App {
                     } else {
                         self.history.push(text.clone());
                         self.history_pos = self.history.len();
+                        self.mail_may_go();
                         self.wait_in_line(self.ai(), text.trim());
                     }
                 }
@@ -726,6 +754,7 @@ impl App {
     /// Shows and remembers a line you typed or clicked, right before it runs. (Gray, so a click on an old question never runs it.)
     fn start_line(&mut self, line: &str, question: bool) {
         self.scroll = 0;
+        self.mail_may_go();
         self.history.push(line.to_string());
         self.history_pos = self.history.len();
         self.say(&format!("> {line}"), if question { Color::Gray } else { Color::White });
@@ -888,7 +917,6 @@ impl App {
                             approval.page = i;
                         }
                     }
-                    Click::AskAbout(_) if self.asking => _ = self.ai_busy(),
                     Click::AskAbout(error) => {
                         self.say("> ask about this error", Color::White);
                         self.ask_either(&format!("{}\n\n{error}", ABOUT_ERROR.replace("Rust", self.language())));
@@ -1102,7 +1130,8 @@ fn main() -> io::Result<()> {
     ui::selection_colour(None);
     ratatui::restore();
     // Don't leave a program running in the background after the app closes.
-    app.running.iter_mut().chain(&mut app.ai_running).for_each(|running| running.stop());
+    let other = app.other.iter_mut().filter_map(|other| other.ai_running.as_mut());
+    app.running.iter_mut().chain(&mut app.ai_running).chain(other).for_each(|running| running.stop());
     // After an update, start the new version in this same window.
     if let Some(new_velora) = update::restart_wanted() {
         let status = Command::new(new_velora).status()?;

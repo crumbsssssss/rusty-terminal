@@ -45,12 +45,21 @@ impl Waiting {
         }
     }
 
-    /// The next ones to send together: those for the same AI, from the front.
-    fn take(&mut self) -> Option<(Ai, Vec<String>)> {
-        let most = self.send.take()?;
-        let who = self.messages.first()?.0;
-        let count = self.messages.iter().take(most).take_while(|(ai, _)| *ai == who).count();
-        Some((who, self.messages.drain(..count).map(|(_, text)| text).collect()))
+    /// The next ones to send together: the first ones for an AI that isn't busy.
+    fn take(&mut self, busy: &[Ai]) -> Option<(Ai, Vec<String>)> {
+        let most = self.send?;
+        let start = self.messages.iter().take(most).position(|(ai, _)| !busy.contains(ai))?;
+        let who = self.messages[start].0;
+        let count = self.messages[start..].iter().take(most).take_while(|(ai, _)| *ai == who).count();
+        if most == 1 {
+            self.send = None;
+        }
+        Some((who, self.messages.drain(start..start + count).map(|(_, text)| text).collect()))
+    }
+
+    /// Who the first one is for.
+    pub(crate) fn next_for(&self) -> Option<Ai> {
+        self.messages.first().map(|(ai, _)| *ai)
     }
 
     /// The lines to show, and what can be clicked in each: (line number, word, click).
@@ -103,8 +112,12 @@ impl App {
             return;
         }
         let message = self.waiting_messages.messages.remove(i);
+        let who = message.0;
         self.waiting_messages.messages.insert(0, message);
-        if self.asking {
+        if self.works(who) {
+            if self.asked != who {
+                self.swap_ais();
+            }
             self.stop_ai("(stopped, to send your message now)");
         }
         self.waiting_messages.send = Some(1);
@@ -113,13 +126,16 @@ impl App {
     /// Sends what may go now. Not while a card or list is open: that comes first.
     pub(crate) fn send_waiting(&mut self) {
         let open = self.picker.is_some() || self.question.is_some() || self.question_waiting.is_some() || self.approval.is_some();
-        if self.asking || open {
+        if open {
             return;
         }
-        if let Some((who, messages)) = self.waiting_messages.take() {
+        let busy: Vec<Ai> = [Ai::Claude, Ai::Codex].into_iter().filter(|who| self.works(*who)).collect();
+        if let Some((who, messages)) = self.waiting_messages.take(&busy) {
             self.scroll = 0;
             messages.iter().for_each(|text| self.say(&format!("> {}", typed(text)), Color::Gray));
             self.ask_who(who, &messages.join("\n\n"));
+        } else {
+            self.send_mail();
         }
     }
 }
@@ -135,14 +151,14 @@ mod tests {
         add(&mut line, Ai::Claude, "one");
         add(&mut line, Ai::Claude, "two");
         add(&mut line, Ai::Codex, "three");
-        assert_eq!(line.take(), None); // nobody said they may go
+        assert_eq!(line.take(&[]), None); // nobody said they may go
         line.answer_done(true);
-        assert_eq!(line.take(), Some((Ai::Claude, vec!["one".into(), "two".into()])));
-        assert_eq!(line.take(), None); // Codex's waits for Claude's new answer
+        assert_eq!(line.take(&[]), Some((Ai::Claude, vec!["one".into(), "two".into()])));
+        assert_eq!(line.take(&[Ai::Claude, Ai::Codex]), None); // Codex is busy
         line.answer_done(false); // that one failed: they wait for you
-        assert_eq!(line.take(), None);
+        assert_eq!(line.take(&[]), None);
         line.answer_done(true);
-        assert_eq!(line.take(), Some((Ai::Codex, vec!["three".into()])));
+        assert_eq!(line.take(&[Ai::Claude]), Some((Ai::Codex, vec!["three".into()])));
         assert!(line.is_empty());
     }
 
@@ -155,7 +171,7 @@ mod tests {
         }
         app.send_now(1);
         app.waiting_messages.answer_done(false); // the stopped answer ends
-        assert_eq!(app.waiting_messages.take(), Some((Ai::Claude, vec!["two".into()])));
+        assert_eq!(app.waiting_messages.take(&[]), Some((Ai::Claude, vec!["two".into()])));
         let (lines, clicks) = app.waiting_messages.lines(Some(Ai::Claude), 40);
         assert_eq!(lines[2].to_string(), "  send now · remove   one");
         assert_eq!(clicks.len(), 4);
@@ -163,7 +179,7 @@ mod tests {
         app.waiting_messages.remove(9);
         assert_eq!(app.waiting_messages.messages, [(Ai::Claude, "three".to_string())]);
         // A long one is cut to fit.
-        app.ask_who(Ai::Codex, &"word ".repeat(50));
+        app.wait_in_line(Ai::Codex, &"word ".repeat(50));
         assert!(app.waiting_messages.lines(Some(Ai::Claude), 60).0[3].width() <= 60);
     }
 }

@@ -63,6 +63,14 @@ pub(crate) fn claude() -> PathBuf {
     home().join(".local").join("bin").join(if WINDOWS { "claude.exe" } else { "claude" })
 }
 
+/// Is the Claude desktop app here?
+pub(crate) fn claude_app() -> bool {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
+    let packages = std::fs::read_dir(local.join("Packages")).into_iter().flatten().flatten();
+    Path::new("/Applications/Claude.app").exists() || local.join(r"AnthropicClaude\claude.exe").exists()
+        || packages.into_iter().any(|entry| entry.file_name().to_string_lossy().to_lowercase().contains("claude"))
+}
+
 /// A command line, ready to start: PowerShell on Windows, sh everywhere else.
 pub(crate) fn shell(line: &str) -> Command {
     let mut shell = Command::new(if WINDOWS { "powershell" } else { "sh" });

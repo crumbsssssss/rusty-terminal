@@ -174,13 +174,13 @@ fn read_ai(text: &str) -> (Ai, String) {
 
 /// Is there anyone to ask? (Claude, ChatGPT or both)
 pub(crate) fn any_ai() -> bool {
-    crate::plan::ready() || crate::codex::ready()
+    crate::plan::ready() || crate::plan::app() || crate::codex::ready()
 }
 
 /// Which choice the picker asks for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Pick {
-    Who, // who answers this question: only when you have both
+    Who, // who answers this question (or both): only when you have both
     Model,
     OtherModel, // the older models, opened by the "Other models" row
     ChatGpt,    // the ChatGPT models, only for people with Codex
@@ -192,12 +192,12 @@ impl Pick {
     pub(crate) fn rows(self) -> Vec<(String, String)> {
         let own = |rows: &[(&str, &str)]| rows.iter().map(|(name, about)| (name.to_string(), about.to_string())).collect::<Vec<_>>();
         match self {
-            Pick::Who => own(&[("Claude Code", ""), ("Codex", "")]),
+            Pick::Who => own(&[("Claude Code", ""), ("Codex", ""), ("Both, as a team", "")]),
             Pick::Model if crate::codex::ready() => [own(&MODELS[..=OTHER]), own(&[("ChatGPT models", "")])].concat(),
             Pick::Model => own(&MODELS[..=OTHER]),
             Pick::OtherModel => own(&MODELS[OTHER + 1..]),
             Pick::ChatGpt => {
-                let back = if crate::plan::ready() { own(&[("Claude models", "")]) } else { Vec::new() };
+                let back = if crate::plan::ready() || crate::plan::app() { own(&[("Claude models", "")]) } else { Vec::new() };
                 crate::codex::models().into_iter().map(|model| (model.name, String::new())).chain(back).collect()
             }
             Pick::Effort => own(&EFFORTS),
@@ -341,12 +341,26 @@ fn settings_text(settings: &[String], changed: &[String]) -> String {
     text
 }
 
+/// The link that opens the Claude app with a question typed in, and as much of the end of the screen as fits.
+fn app_link(question: &str, screen: &str) -> String {
+    const MOST: usize = 1900; // Windows cuts longer links off
+    let link = |text: &str| format!("claude://claude.ai/new?q={}", crate::community::encode(text));
+    let mut question = question.to_string();
+    while link(&question).len() > MOST {
+        question.pop();
+    }
+    let lines: Vec<&str> = screen.lines().collect();
+    let with = |first: usize| link(&format!("{question}\n\nThe end of my terminal:\n{}", lines[first..].join("\n")));
+    (0..lines.len()).map(with).find(|link| link.len() <= MOST).unwrap_or_else(|| link(&question))
+}
+
 impl App {
     /// Opens the picker. ask passes its question; `model` and `effort` pass None.
     pub(crate) fn open_picker(&mut self, pick: Pick, question: Option<String>) {
         // With codex in charge, "model" means ChatGPT's. There's a row to Claude's in there.
         let pick = match pick {
             Pick::Model if self.picker.is_none() && self.ai() == Ai::Codex => Pick::ChatGpt,
+            Pick::Effort if self.ai() == Ai::Claude && crate::plan::app() => Pick::Model, // the free app has no effort
             _ => pick,
         };
         self.open_list(pick, question);
@@ -394,10 +408,12 @@ impl App {
                         self.use_ai(Ai::Claude);
                     }
                     Pick::Effort => self.effort = picker.selected,
+                    Pick::Who if picker.selected == 2 => return self.ask_both(&picker.question.unwrap_or_default()),
                     Pick::Who => self.use_ai(if picker.selected == 0 { Ai::Claude } else { Ai::Codex }),
                 }
                 // ask chooses the effort next.
-                if !matches!(picker.pick, Pick::Effort | Pick::Who) && picker.question.is_some() {
+                let in_app = self.ai() == Ai::Claude && crate::plan::app();
+                if !matches!(picker.pick, Pick::Effort | Pick::Who) && picker.question.is_some() && !in_app {
                     return self.open_list(Pick::Effort, picker.question);
                 }
                 let who = self.ai();
@@ -407,6 +423,7 @@ impl App {
                 }
                 return match picker.question {
                     Some(question) => self.ask(&question),
+                    None if in_app => self.say(&format!("Your questions open in the Claude app. Pick {} there too.", self.model_name(who)), ACCENT),
                     None => self.say(&format!("{} will use {} with {} effort.", who.name(), self.model_name(who), self.effort_name(who)), ACCENT),
                 };
             }
@@ -420,7 +437,7 @@ impl App {
         match self.mode {
             Mode::Claude => Ai::Claude,
             Mode::Codex => Ai::Codex,
-            _ if crate::codex::ready() && (self.ai == Ai::Codex || !crate::plan::ready()) => Ai::Codex,
+            _ if crate::codex::ready() && (self.ai == Ai::Codex || !(crate::plan::ready() || crate::plan::app())) => Ai::Codex,
             _ => Ai::Claude,
         }
     }
@@ -466,7 +483,7 @@ impl App {
     pub(crate) fn settings_note(&self, who: Ai) -> (String, Vec<String>) {
         let settings = self.settings(who);
         let changed = changes(&std::fs::read_to_string(told_path(who)).unwrap_or_default(), &settings);
-        (settings_text(&settings, &changed) + &self.undo.news, changed)
+        (settings_text(&settings, &changed) + &self.note_about_other(who) + &self.undo.news, changed)
     }
 
     /// The question is on its way: remember what this AI knows now, and show what it was told is new.
@@ -488,6 +505,7 @@ impl App {
     /// How hard this AI thinks now. ChatGPT gets the closest one its model has.
     pub(crate) fn effort_name(&self, who: Ai) -> String {
         match who {
+            Ai::Claude if crate::plan::app() => "free".into(),
             Ai::Claude => EFFORTS[self.effort].0.to_string(),
             Ai::Codex => Some(self.gpt_effort()).filter(|level| !level.is_empty()).unwrap_or("auto".into()),
         }
@@ -501,8 +519,6 @@ impl App {
     pub(crate) fn ask_either(&mut self, question: &str) {
         if !self.can_pick_who() {
             self.ask(question);
-        } else if self.asking {
-            self.wait_in_line(self.asked, question);
         } else {
             self.open_list(Pick::Who, Some(question.to_string()));
         }
@@ -510,11 +526,11 @@ impl App {
 
     /// You have both, and you aren't in the mode of one of them.
     pub(crate) fn can_pick_who(&self) -> bool {
-        !self.mode.is_ai() && crate::plan::ready() && crate::codex::ready()
+        !self.mode.is_ai() && App::has_both()
     }
 
     pub(crate) fn ask_who(&mut self, ai: Ai, question: &str) {
-        if self.asking {
+        if self.works(ai) {
             return self.wait_in_line(ai, question);
         }
         match ai {
@@ -530,22 +546,38 @@ impl App {
     }
 
     fn say_locked(&mut self, model: &str) {
-        let message = format!("x {model} needs Claude Max or Ultra");
+        let message = if crate::plan::app() {
+            format!("x {model} needs a paid Claude plan. Free, in the Claude app, you can use Haiku and Sonnet")
+        } else {
+            format!("x {model} needs Claude Max or Ultra")
+        };
         // Trying again doesn't fill the screen with the same line.
         if self.lines.last().is_none_or(|(line, _)| *line != message) {
             self.say(&message, Color::LightRed); // not ERROR: that adds "Ask AI about this"
         }
     }
 
+    /// No paid plan: your question goes to the Claude app, already typed there. You press Enter, and it answers there.
+    fn ask_in_app(&mut self, question: &str) {
+        let screen = self.last_lines();
+        match crate::os::open_link(&app_link(question, &screen)) {
+            Ok(_) => self.say(&format!("Your question is in the Claude app now. Pick {} there and press Enter: the answer comes there.", self.model_name(Ai::Claude)), ACCENT),
+            Err(e) => self.say(&format!("Could not open the Claude app: {e}"), Color::LightRed),
+        }
+    }
+
     /// Runs `claude -p` in the background, in the project folder; its answer streams into the output.
     pub(crate) fn ask_claude(&mut self, question: &str) {
-        if self.ai_busy() {
-            return;
-        }
         // Fable can still be the saved model from before, on a bigger plan.
         if crate::plan::locked(MODELS[self.model].0) {
             self.say_locked(MODELS[self.model].0);
             return self.open_list(Pick::Model, Some(question.to_string())); // then it asks with the new one
+        }
+        if crate::plan::app() {
+            return self.ask_in_app(question);
+        }
+        if !self.make_room(Ai::Claude) {
+            return;
         }
         let screen = self.last_lines();
         let notes = std::fs::read_to_string(NOTES).unwrap_or_default();
@@ -769,6 +801,31 @@ mod tests {
         app.ask_either("why?");
         assert_eq!(app.picker.as_ref().unwrap().selected, 1); // it starts on the last one you picked
         crate::codex::TEST_READY.set(false);
+    }
+
+    #[test]
+    fn without_a_plan_only_haiku_and_sonnet_in_the_app() {
+        crate::plan::TEST_READY.set(false);
+        crate::plan::TEST_APP.set(true);
+        let mut app = App::new();
+        (app.mode, app.model) = (Mode::Rust, 2); // Opus, from when you had a plan
+        assert!(any_ai() && app.ai() == Ai::Claude);
+        app.ask("why?"); // so first you pick another one
+        assert_eq!(app.picker.as_ref().unwrap().question.as_deref(), Some("why?"));
+        assert!(app.lines.last().unwrap().0.starts_with("x Opus 5.6 needs a paid Claude plan."));
+        let open: Vec<_> = MODELS[..=OTHER].iter().map(|(name, _)| *name).filter(|name| !crate::plan::locked(name)).collect();
+        assert_eq!(open, ["Haiku 5.5", "Sonnet 5.6"]);
+        app.picker = None;
+        app.open_picker(Pick::Effort, None);
+        assert_eq!(app.picker.as_ref().unwrap().pick, Pick::Model);
+        assert_eq!(app.effort_name(Ai::Claude), "free");
+        crate::plan::TEST_APP.set(false);
+        crate::plan::TEST_READY.set(true);
+        // The link has your question, and only as much of the screen as fits.
+        assert_eq!(app_link("a & b?", ""), "claude://claude.ai/new?q=a%20%26%20b%3F");
+        let long = app_link("why?", &"error: \u{1F980}\n".repeat(200));
+        assert!(long.len() <= 1900 && long.len() > 1800 && long.contains("terminal"));
+        assert!(app_link(&"é".repeat(2000), "x").len() <= 1900);
     }
 
     #[test]

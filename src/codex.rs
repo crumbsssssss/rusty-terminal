@@ -225,7 +225,7 @@ impl App {
 
     /// Asks Codex in the background; its answer streams into the output, like Claude's.
     pub(crate) fn ask_codex(&mut self, question: &str) {
-        if self.ai_busy() {
+        if !self.make_room(Ai::Codex) {
             return;
         }
         let (Some(program), Some(model)) = (program(), self.gpt_model()) else {
@@ -398,6 +398,9 @@ impl App {
     pub(crate) fn start_answer(&mut self, who: Ai, folder: PathBuf) {
         self.asked = who;
         self.ai_folder = folder;
+        if self.other.is_some() {
+            self.say_name(who); // two answers on the screen: whose is this?
+        }
         self.answer_end = self.lines.len();
         self.allow_changes = false;
         self.approvals_waiting.clear();

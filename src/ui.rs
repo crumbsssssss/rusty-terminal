@@ -16,6 +16,7 @@ use crate::question::Card;
 // The colours, picked from Claude Code's screen. Change them here to restyle the whole app.
 pub const ACCENT: Color = Color::Rgb(215, 119, 87); // Claude's salmon: notices and the mode line
 pub const SKY: Color = Color::Rgb(90, 165, 230); // python mode
+pub const RUST: Color = Color::Rgb(198, 166, 250); // rust mode: a theme mixes it from its own two colours
 pub const BLUE: Color = Color::Rgb(177, 185, 249); // highlighted words, like command names
 pub const TEXT: Color = Color::Rgb(220, 220, 220); // normal text
 pub const ERROR: Color = Color::Rgb(255, 107, 107); // errors: red bar and red text
@@ -28,7 +29,7 @@ const CODE: Color = Color::Rgb(140, 150, 205); // code blocks in Claude's answer
 pub const ANSWER: Color = Color::Rgb(221, 221, 221);
 
 /// The themes, as (name, what it looks like). `theme NAME` picks one.
-pub(crate) const THEMES: [(&str, &str); 16] = [
+pub(crate) const THEMES: [(&str, &str); 17] = [
     ("default", "Velora's own colours"),
     ("rust", "warm rusty orange"),
     ("ocean", "cool blues and teal"),
@@ -44,12 +45,13 @@ pub(crate) const THEMES: [(&str, &str); 16] = [
     ("neon", "bright cyan and magenta"),
     ("gold", "amber and gold on black"),
     ("snow", "soft blue on white"),
+    ("dev", "soft dark grey with teal and apricot"),
     ("mine", "your own colours (type color to pick them, the logo too)"),
 ];
 
 /// The newer themes as plain colour lists, in this order:
 /// accent, highlight, shimmer, text, dim, command band, code, background.
-const PALETTES: [(&str, [(u8, u8, u8); 8]); 10] = [
+const PALETTES: [(&str, [(u8, u8, u8); 8]); 11] = [
     ("forest", [(108, 190, 110), (196, 222, 120), (190, 240, 180), (222, 232, 214), (128, 150, 124), (30, 52, 34), (150, 210, 150), (14, 22, 16)]),
     ("grape", [(186, 130, 240), (240, 150, 210), (228, 204, 255), (232, 224, 242), (146, 132, 166), (52, 36, 72), (200, 170, 250), (20, 14, 28)]),
     ("matrix", [(0, 255, 102), (140, 255, 170), (210, 255, 220), (0, 222, 92), (0, 130, 55), (0, 48, 20), (90, 255, 140), (0, 0, 0)]),
@@ -60,12 +62,19 @@ const PALETTES: [(&str, [(u8, u8, u8); 8]); 10] = [
     ("neon", [(0, 240, 255), (255, 60, 220), (180, 250, 255), (235, 240, 255), (120, 120, 160), (40, 20, 60), (255, 120, 240), (8, 6, 18)]),
     ("gold", [(255, 190, 40), (255, 225, 130), (255, 235, 170), (240, 226, 190), (150, 130, 90), (50, 40, 12), (255, 205, 90), (0, 0, 0)]),
     ("snow", [(40, 110, 200), (0, 140, 160), (110, 170, 240), (35, 40, 50), (120, 128, 140), (222, 232, 245), (30, 90, 170), (248, 250, 253)]),
+    ("dev", [(118, 200, 188), (240, 184, 134), (188, 234, 226), (226, 228, 234), (136, 140, 154), (44, 46, 56), (160, 206, 214), (28, 29, 35)]),
 ];
 
 /// A theme recolours the finished screen: each colour above is swapped for the theme's version.
 /// `background` is true for a cell's background colour.
 pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
     let rgb = |r, g, b| Color::Rgb(r, g, b);
+    if color == RUST
+        && theme != "default"
+        && let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (themed(theme, ACCENT, false), themed(theme, BLUE, false))
+    {
+        return rgb(r.midpoint(x), g.midpoint(y), b.midpoint(z));
+    }
     if let Some(colours) = crate::mytheme::of(theme) {
         // Your own colours, or an extension's, in the same order as SLOTS in mytheme.rs.
         let slot = |i: usize| rgb(colours[i][0], colours[i][1], colours[i][2]);
@@ -746,7 +755,18 @@ impl App {
         if self.asking {
             rows.extend(self.agents.lines(width));
         }
-        let (waiting, clicks) = self.waiting_messages.lines(self.asking.then_some(self.asked), width);
+        if let Some(other) = self.other.as_ref().filter(|other| other.asking) {
+            let (time, tokens) = (other.ai_started.elapsed(), short_number(other.tokens.total()));
+            let spin = SPINNER[(time.as_millis() / 180) as usize % SPINNER.len()];
+            rows.push(Line::from(vec![
+                Span::from(spin.to_string()).fg(BLUE),
+                Span::from(" ").fg(if time.as_millis() / 180 % 2 == 0 { BLUE } else { DIM }), // (redrawn, like above)
+                Span::from(format!("{} works too…", other.asked.name())).fg(BLUE),
+                Span::from(format!(" ({}s · ↓ {tokens} tokens)", time.as_secs())).fg(DIM),
+            ]));
+            rows.extend(other.agents.lines(width));
+        }
+        let (waiting, clicks) = self.waiting_messages.lines(self.asking.then(|| self.waiting_messages.next_for().unwrap_or(self.asked)), width);
         words.extend(clicks.into_iter().map(|(i, word, click)| (rows.len() + i..rows.len() + i + 1, word.to_string(), click)));
         rows.extend(waiting);
 
@@ -988,7 +1008,8 @@ impl App {
         // Mode line. Esc twice stops what is busy.
         let mut spans = vec![
             Span::from(format!("  ▸▸ {} mode", self.mode.name())).fg(match self.mode {
-                Mode::Rust | Mode::Codex => BLUE,
+                Mode::Rust => RUST,
+                Mode::Codex => BLUE,
                 Mode::Python => SKY,
                 Mode::Claude => ACCENT,
             }),
@@ -1008,7 +1029,7 @@ impl App {
             spans.push(Span::from("  · ↑/↓ choose · Enter confirm · Esc cancel").fg(DIM));
         } else if self.asking || self.running.is_some() {
             if self.asking {
-                spans.push(Span::from(format!("  ● asking {}…", self.asked.name())).fg(ACCENT).bold());
+                spans.push(Span::from(format!("  ● asking {}…", self.workers())).fg(ACCENT).bold());
             }
             if self.running.is_some() {
                 spans.push(Span::from("  ● running…").fg(ACCENT).bold());

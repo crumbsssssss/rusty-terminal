@@ -107,6 +107,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("changelog", "", "What is new in each version"),
     ("credits", "", "Who made Velora Terminal"),
     ("update", "", "Get the newest version of Velora"),
+    ("downgrade", "", "Go back to an older version of Velora"),
     ("downloads", "", "Get Velora for another computer: Windows, Linux or macOS"),
     ("guide", "", "Show the first-time guide again"),
     ("undo", "", "Take back what Claude or Codex changed in your files"),
@@ -361,6 +362,7 @@ pub(crate) const HELP: &[&str] = &[
     "  changelog         what is new in each version",
     "  credits           who made Velora Terminal",
     "  update            get the newest version of Velora",
+    "  downgrade         go back to an older version, e.g. downgrade 2.1.7",
     "  downloads         get Velora for Windows, Linux or macOS",
     "  guide             show the first-time guide again",
     "Plans:",
@@ -422,6 +424,7 @@ pub(crate) enum Action {
     Model,
     Effort,
     /// downloads: Velora for another system.
+    Downgrade(String),
     Downloads,
     /// notes: open NOTES.md. note TEXT: add a line to it.
     Notes,
@@ -478,6 +481,7 @@ pub(crate) fn parse(input: &str) -> Action {
         "changelog" => return Action::Changelog,
         "credits" => return Action::Credits,
         "update" | "upgrade" => return Action::Update,
+        "downgrade" => return Action::Downgrade(arg.to_lowercase()),
         "downloads" | "download" | "os" => return Action::Downloads,
         "theme" => return Action::Theme(arg.to_lowercase()),
         "color" | "colour" | "colors" | "colours" => return Action::Color(arg.to_lowercase()),
@@ -658,7 +662,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 48] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 49] = [
+    ("2.4.0", &["downgrade: go back to an older version of Velora. Pick it from the list, or type it: downgrade 2.1.7"]),
     ("2.3.0", &[
         "agents TASK: Claude or Codex puts a few agents on it at the same time. You see what each one is doing",
         "You see what the AI and its agents say to each other. agents alone (or a click) shows all of it",
@@ -808,6 +813,23 @@ impl App {
                         }
                         self.come_back(terminal)?;
                         self.say("No update for now. Type update whenever you want it.", ACCENT);
+                    }
+                }
+            }
+            Action::Downgrade(wanted) => {
+                if self.busy() || self.ai_busy() {
+                    return Ok(false);
+                }
+                match crate::update::older_versions(&wanted) {
+                    Err(why) => self.say(&format!("Couldn't go back: {why}."), ERROR),
+                    Ok(releases) => {
+                        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+                        ratatui::restore();
+                        if crate::update::downgrade(&self.theme, &releases, false)? {
+                            return Ok(true); // close; main starts the older version
+                        }
+                        self.come_back(terminal)?;
+                        self.say(concat!("You still have v", env!("CARGO_PKG_VERSION"), "."), ACCENT);
                     }
                 }
             }

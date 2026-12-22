@@ -39,7 +39,7 @@ On Linux and macOS, `~/.local/bin/velora --uninstall` removes it again.
 - You need [Rust](https://rustup.rs). The Claude features (`ask`, `why`, Ask Claude) need [Claude Code](https://claude.com/claude-code) with a Claude Pro or Max plan.
 - The ChatGPT features (`askcodex`, codex mode) need [Codex](https://openai.com/codex) signed in with ChatGPT. Without it they stay hidden.
 - Python mode needs [Python](https://www.python.org/downloads/).
-- Velora tells you when a new version is out. Type `update` to get it.
+- Velora tells you when a new version is out. Type `update` to get it, or `downgrade` to go back to an older one.
 - Changed to another system? Type `downloads` to get Velora for it.
 
 ## What it does

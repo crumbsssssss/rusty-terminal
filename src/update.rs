@@ -65,18 +65,57 @@ fn parse(json: &str) -> Option<Release> {
     let releases: Vec<&serde_json::Value> = json.as_array()?.iter().filter(|r| r["draft"] != true && r["prerelease"] != true).collect();
     let version = |release: &serde_json::Value| Some(release["tag_name"].as_str()?.trim_start_matches('v').to_string());
     let newest = releases.iter().max_by_key(|release| numbers(release["tag_name"].as_str().unwrap_or("")))?;
-    let asset = newest["assets"].as_array()?.iter().find(|asset| asset["name"].as_str().is_some_and(is_ours))?;
     Some(Release {
-        version: version(newest)?,
-        notes: notes(newest["body"].as_str().unwrap_or("")).into_iter().take(6).collect(),
+        history: releases.iter().filter_map(|release| Some((version(release)?, notes(release["body"].as_str().unwrap_or(""))))).collect(),
+        ..one(newest)?
+    })
+}
+
+/// One release from GitHub's answer. None when it has no download for this computer.
+fn one(release: &serde_json::Value) -> Option<Release> {
+    let asset = release["assets"].as_array()?.iter().find(|asset| asset["name"].as_str().is_some_and(is_ours))?;
+    Some(Release {
+        version: release["tag_name"].as_str()?.trim_start_matches('v').to_string(),
+        notes: notes(release["body"].as_str().unwrap_or("")).into_iter().take(6).collect(),
         url: asset["browser_download_url"].as_str()?.to_string(),
         size: asset["size"].as_u64()?,
-        history: releases.iter().filter_map(|release| Some((version(release)?, notes(release["body"].as_str().unwrap_or(""))))).collect(),
+        history: Vec::new(),
     })
+}
+
+/// The releases older than `than` you can go back to, newest first. Before 2.0 it was Rusty Terminal, another program.
+fn older(json: &str, than: &str) -> Vec<Release> {
+    let json: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let mut found: Vec<Release> = json.as_array().into_iter().flatten().filter(|r| r["draft"] != true && r["prerelease"] != true).filter_map(one).collect();
+    found.retain(|release| numbers(&release.version) < numbers(than) && numbers(&release.version) >= vec![2]);
+    found.sort_by_key(|release| std::cmp::Reverse(numbers(&release.version)));
+    found
 }
 
 /// Asks GitHub for the newest release. Err says why it couldn't.
 pub(crate) fn latest() -> Result<Release, String> {
+    parse(&releases()?).ok_or_else(|| "GitHub's answer had no Velora download".into())
+}
+
+/// The older versions `downgrade` can put back: all of them, or only the one you typed.
+pub(crate) fn older_versions(wanted: &str) -> Result<Vec<Release>, String> {
+    let mut found = older(&releases()?, env!("CARGO_PKG_VERSION"));
+    if found.is_empty() {
+        return Err("there is no older Velora for this computer yet".into());
+    }
+    let wanted = wanted.trim_start_matches('v');
+    if !wanted.is_empty() {
+        let all: Vec<String> = found.iter().map(|release| release.version.clone()).collect();
+        found.retain(|release| release.version == wanted);
+        if found.is_empty() {
+            return Err(format!("{wanted} isn't one of the older versions. You can pick {}", all.join(", ")));
+        }
+    }
+    Ok(found)
+}
+
+/// GitHub's list of releases, as it sends it.
+fn releases() -> Result<String, String> {
     let out = Command::new(CURL)
         .args(["-s", "-f", "-L", "--max-time", "10", "-H", "User-Agent: velora"])
         .arg(format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))
@@ -87,7 +126,7 @@ pub(crate) fn latest() -> Result<Release, String> {
     if !out.status.success() {
         return Err("couldn't reach GitHub (no internet, or no release yet)".into());
     }
-    parse(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "GitHub's answer had no Velora download".into())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Which version is the newest, from where github.com/…/releases/latest sends you. GitHub's API (which `latest`
@@ -181,6 +220,48 @@ pub(crate) fn run(theme: &str, release: &Release, demo: bool) -> io::Result<bool
     let result = pages(&mut terminal, &picture, columns, release, demo);
     ratatui::restore();
     result
+}
+
+/// The downgrade page: pick an older version and it replaces this one. Returns true when it did.
+/// The caller has already left Velora's screen, and comes back to it afterwards.
+pub(crate) fn downgrade(theme: &str, releases: &[Release], demo: bool) -> io::Result<bool> {
+    let (picture, columns) = logo(theme);
+    let releases = &releases[..releases.len().min(LISTED)];
+    let mut terminal = ratatui::init();
+    let mut choice = 0;
+    let picked = pick(&mut terminal, &picture, columns, "Velora Terminal downgrade", &"123456789"[..releases.len()], &mut choice, |choice| older_list(releases, choice));
+    let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+    let result = match picked {
+        Ok(Some(i)) => install(&mut terminal, &picture, columns, &releases[i], demo),
+        Ok(None) => Ok(false),
+        Err(e) => Err(e),
+    };
+    ratatui::restore();
+    result
+}
+
+/// How many versions the downgrade page lists: one for each number key. `downgrade 2.0.3` gets an older one.
+const LISTED: usize = 9;
+
+/// The downgrade page's text, and the line its first version is on. Under the list: what the marked version was about.
+pub(crate) fn older_list(releases: &[Release], choice: usize) -> (Vec<Line<'static>>, usize) {
+    let mut lines = vec![Line::from(concat!("  You have v", env!("CARGO_PKG_VERSION"), ". Go back to:")).fg(TEXT), Line::from("")];
+    let first = lines.len();
+    for (i, release) in releases.iter().enumerate() {
+        let name = format!("{}. v{}", i + 1, release.version);
+        lines.push(if i == choice {
+            Line::from(vec![Span::from("  › ").fg(BLUE).bold(), Span::from(name).fg(BLUE).bold(), Span::from(format!("  ({} download)", megabytes(release.size))).fg(DIM)])
+        } else {
+            Line::from(format!("    {name}")).fg(TEXT)
+        });
+    }
+    lines.extend([Line::from(""), Line::from("  Your settings and projects stay. Type update later to get the newest again.").fg(TEXT)]);
+    lines.extend([Line::from("  ↑↓ pick   Enter, its number or a click gets it   Esc back").fg(DIM), Line::from("")]);
+    if let Some(release) = releases.get(choice).filter(|release| !release.notes.is_empty()) {
+        lines.push(Line::from(format!("  What v{} brought:", release.version)).fg(ACCENT).bold());
+        lines.extend(release.notes.iter().map(|note| Line::from(format!("    • {note}")).fg(DIM)));
+    }
+    (lines, first)
 }
 
 const OPTIONS: [&str; 3] = ["Update now", "See the changelog", "Not now"];
@@ -368,7 +449,11 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
         }
     }
     let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+    install(terminal, picture, columns, release, demo)
+}
 
+/// Downloads a version and puts it in the place of this one, newer or older. True when it did.
+fn install(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, release: &Release, demo: bool) -> io::Result<bool> {
     // 2. Download it with a percent bar. curl writes the file; we watch it grow.
     let download = std::env::temp_dir().join(format!("velora-{}{}", release.version, if WINDOWS { ".exe" } else { ".tar.gz" }));
     let _ = std::fs::remove_file(&download);
@@ -382,7 +467,7 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
         .spawn()?;
     let progress = |terminal: &mut ratatui::DefaultTerminal, got: u64, message: &str, color: Color| {
         terminal.draw(|frame| {
-            header(frame, columns, "Velora Terminal update");
+            header(frame, columns, "Velora Terminal");
             let area = frame.area();
             let ratio = (got as f64 / release.size.max(1) as f64).min(1.0);
             let title = Line::from(format!("  Downloading v{}…", release.version)).fg(TEXT);
@@ -419,7 +504,7 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
     let got = std::fs::metadata(&download).map_or(0, |file| file.len());
     if !finished || got != release.size {
         let _ = std::fs::remove_file(&download);
-        progress(terminal, got, "The download failed. Check your internet and type update to try again. (Enter)", ERROR)?;
+        progress(terminal, got, "The download failed. Check your internet and try again. (Enter)", ERROR)?;
         wait_for_enter()?;
         return Ok(false);
     }
@@ -440,7 +525,7 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
         let unpacked = Command::new("tar").arg("-xzOf").arg(&download).arg("velora").stdin(Stdio::null()).stdout(std::fs::File::create(&fresh)?).status();
         if !unpacked.is_ok_and(|status| status.success()) {
             let _ = std::fs::remove_file(&fresh);
-            progress(terminal, got, "The download is broken. Velora wasn't changed. Type update to try again. (Enter)", ERROR)?;
+            progress(terminal, got, "The download is broken. Velora wasn't changed. Try again. (Enter)", ERROR)?;
             wait_for_enter()?;
             return Ok(false);
         }
@@ -456,7 +541,7 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
         return Ok(false);
     }
     let _ = std::fs::remove_file(&download);
-    progress(terminal, got, &format!("✓ Updated to v{}. Press Enter to start it.", release.version), BLUE)?;
+    progress(terminal, got, &format!("✓ You have v{} now. Press Enter to start it.", release.version), BLUE)?;
     wait_for_enter()?;
     *RESTART.lock().unwrap_or_else(|e| e.into_inner()) = Some(exe);
     Ok(true)
@@ -522,6 +607,24 @@ mod tests {
         assert_eq!(release.history.iter().map(|(version, _)| version.as_str()).collect::<Vec<_>>(), ["2.0.0", "1.7.0"]);
         assert_eq!(parse(r#"[{"tag_name":"v1","assets":[]}]"#), None);
         assert_eq!(parse("[]"), None);
+    }
+
+    #[test]
+    fn lists_older_versions_to_go_back_to() {
+        let chip = if crate::os::MAC { std::env::consts::ARCH.replace("aarch64", "arm64") } else { std::env::consts::ARCH.into() };
+        let ours = if WINDOWS { "Velora-Setup.exe".to_string() } else { format!("velora-{}-{chip}.tar.gz", if crate::os::MAC { "macos" } else { "linux" }) };
+        let release = |tag: &str, name: &str, draft: bool| serde_json::json!({"tag_name": tag, "draft": draft, "body": "- Undo", "assets": [{"name": name, "size": 5, "browser_download_url": format!("https://x/{tag}")}]});
+        let json = serde_json::json!([
+            release("v2.4.0", &ours, false), release("v2.3.0", &ours, false), release("v2.0.9", &ours, false), release("v2.0.10", &ours, false),
+            release("v2.2.0", "notes.txt", false), release("v2.1.0", &ours, true), release("v1.11.3", &ours, false)
+        ]).to_string();
+        let found = older(&json, "2.4.0");
+        // Not this version, not one without a download for this computer, no draft, no Rusty Terminal; 2.0.10 is newer than 2.0.9.
+        assert_eq!(found.iter().map(|release| release.version.as_str()).collect::<Vec<_>>(), ["2.3.0", "2.0.10", "2.0.9"]);
+        assert_eq!(found[1].url, "https://x/v2.0.10");
+        assert!(older("no internet", "2.4.0").is_empty());
+        let (lines, first) = older_list(&found, 1);
+        assert_eq!(lines[first + 1].to_string(), "  › 2. v2.0.10  (0.0 MB download)");
     }
 
     #[test]

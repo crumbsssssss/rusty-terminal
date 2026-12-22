@@ -197,7 +197,7 @@ impl App {
                 if let Some((tokens, usd)) = self.cost.take() {
                     time += &format!(" · {tokens} tokens");
                     if let Some(usd) = usd {
-                        time += &format!(" · ${usd:.4}");
+                        time += &format!(" · {}", ui::money(usd));
                     }
                 }
                 if let Some((five, week)) = self.limits.take() {
@@ -228,6 +228,7 @@ impl App {
     }
 
     fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        let mut edge_set = Instant::now();
         loop {
             self.show_output();
             if let Some(release) = update::take_newer() {
@@ -259,6 +260,12 @@ impl App {
                 self.mark_drag(frame.buffer_mut());
             })?;
             self.draw_logo()?;
+            // Windows Terminal forgets the window edge's colour when it reloads its settings (a theme
+            // change in any Velora window makes it do that), so set it again twice a second.
+            if edge_set.elapsed() > Duration::from_millis(500) {
+                ui::window_background(&self.theme);
+                edge_set = Instant::now();
+            }
             execute!(io::stdout(), EndSynchronizedUpdate)?;
             // Wait a short time for a key. If none comes, loop anyway so new output gets drawn.
             let event = if !self.waiting.is_empty() {
@@ -285,7 +292,7 @@ impl App {
                 continue; // Windows also sends key releases; ignore them
             }
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-            // Dragged text stays marked until the next key. Ctrl+C copies it again (it doesn't quit).
+            // Dragged text stays marked until the next key. If that is Ctrl+C, it's copied.
             if let Some(drag) = self.drag.take()
                 && ctrl
                 && key.code == KeyCode::Char('c')
@@ -549,7 +556,7 @@ impl App {
                 self.scroll = self.scroll.saturating_sub(3);
                 self.drag = None;
             }
-            // Press, move and let go copies the text in between. Letting go on the same spot is a click.
+            // Press, move and let go marks the text in between, for Ctrl+C. Letting go on the same spot is a click.
             MouseEventKind::Down(MouseButton::Left) => {
                 let spot = (mouse.column, mouse.row);
                 self.drag = Some(select::Drag { from: spot, to: spot, text: String::new() });
@@ -559,10 +566,7 @@ impl App {
                     drag.to = (mouse.column, mouse.row);
                 }
             }
-            MouseEventKind::Up(MouseButton::Left) if self.drag.as_ref().is_some_and(|drag| drag.from != drag.to) => {
-                let text = self.drag.as_ref().map(|drag| drag.text.clone()).unwrap_or_default();
-                self.copy(&text);
-            }
+            MouseEventKind::Up(MouseButton::Left) if self.drag.as_ref().is_some_and(|drag| drag.from != drag.to) => {}
             MouseEventKind::Up(MouseButton::Left) if self.drag.take().is_some() => {
                 if let Some(pick) = self.clicked(mouse.column, mouse.row, size.width, size.height) {
                     return self.open_picker(pick, None);

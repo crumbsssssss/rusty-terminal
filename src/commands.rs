@@ -276,7 +276,7 @@ pub(crate) const HELP: &[&str] = &[
     "  clear  exit       clear the screen, or close",
     "  Ctrl+R            search the commands you typed before",
     "  Shift+Tab         claude mode: just type to talk to Claude",
-    "  drag the mouse    copy the text you drag over; Ctrl+V pastes",
+    "  drag the mouse    select text; then Ctrl+C copies it (Ctrl+V pastes)",
     "  Ctrl+A            select what you typed (type to replace it, Ctrl+C to copy it)",
     "  Esc               stop Claude while it answers",
 ];
@@ -506,9 +506,10 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 36] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 37] = [
+    ("2.0.10", &["The edge around the window keeps the theme's colour, so no black edge in light themes", "\"copied\" shows when you press Ctrl+C, not already when you select", "Money is shorter: $0 or $1.5 instead of $0.0000"]),
     ("2.0.9", &["Ctrl+C no longer closes Velora. It copies, or stops a running program; type exit to close"]),
-    ("2.0.8", &["Copy: drag over any text and let go (it says how many chars)", "Paste: several lines at once no longer run one by one", "Changing the theme no longer minimises the window", "The tab's icon follows the theme right away, like the logo and the taskbar"]),
+    ("2.0.8", &["Copy: drag over any text, then Ctrl+C (it says how many chars)", "Paste: several lines at once no longer run one by one", "Changing the theme no longer minimises the window", "The tab's icon follows the theme right away, like the logo and the taskbar"]),
     ("2.0.7", &["The taskbar shows a new logo right away instead of the old one"]),
     ("2.0.6", &["The logo is now >_, made from Velora's V"]),
     ("2.0.5", &["The normal logo is now a cream V on brown"]),
@@ -977,7 +978,7 @@ pub(crate) fn status_line() -> io::Result<()> {
         line += &format!(" · {} tokens", input + output);
     }
     if let Some(usd) = json["cost"]["total_cost_usd"].as_f64() {
-        line += &format!(" · ${usd:.4}");
+        line += &format!(" · {}", crate::ui::money(usd));
     }
     let limits = &json["rate_limits"];
     match (limits["five_hour"]["used_percentage"].as_f64(), limits["seven_day"]["used_percentage"].as_f64()) {

@@ -1,4 +1,4 @@
-//! Copy and paste. Drag over text with the mouse to copy it. Pasted text (Ctrl+V) arrives as very
+//! Copy and paste. Drag over text with the mouse, then Ctrl+C copies it. Pasted text (Ctrl+V) arrives as very
 //! fast typing, so it is collected here first: a new line in it must not press Enter.
 
 use std::time::Duration;
@@ -190,7 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_copies_and_a_click_still_clicks() {
+    fn a_drag_marks_text_and_a_click_still_clicks() {
         use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
         let mut app = App::new();
         app.say("  https://example.com", ratatui::style::Color::White);
@@ -205,7 +205,9 @@ mod tests {
         terminal.draw(|frame| { app.draw(frame); app.mark_drag(frame.buffer_mut()) }).unwrap();
         assert_eq!(app.drag.as_ref().unwrap().text, "https://example.com");
         app.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 40, link.y), size);
+        assert!(app.copied.is_none()); // only marked so far: "copied" shows after Ctrl+C
+        assert_eq!(app.lines.len(), lines); // and the link was not opened
+        app.copy("https://example.com");
         assert_eq!(app.copied.unwrap().0, 19);
-        assert_eq!(app.lines.len(), lines); // the link was copied, not opened
     }
 }

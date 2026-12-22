@@ -174,6 +174,12 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     chars.chunks(width).map(|piece| piece.iter().collect()).collect()
 }
 
+/// Dollars without extra zeros: $0, $1.5, $12.34. Under a cent it shows more, like $0.0033.
+pub(crate) fn money(usd: f64) -> String {
+    let text = if usd < 0.01 { format!("{usd:.4}") } else { format!("{usd:.2}") };
+    format!("${}", text.trim_end_matches('0').trim_end_matches('.'))
+}
+
 // A token count the way Claude Code shows it: 340, or 1.2k from a thousand up.
 fn short_number(n: u64) -> String {
     if n < 1000 { n.to_string() } else { format!("{:.1}k", n as f64 / 1000.0) }
@@ -435,7 +441,7 @@ impl App {
         let cwd = std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default();
         // What Claude used since Velora was opened: it starts at 0 every time.
         let spent = if crate::plan::ready() {
-            format!(" · {} tokens · ${:.4} since opening", short_number(self.spent.0), self.spent.1)
+            format!(" · {} tokens · {} since opening", short_number(self.spent.0), money(self.spent.1))
         } else {
             String::new()
         };
@@ -972,6 +978,13 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("previews");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{name}.svg")), svg).unwrap();
+    }
+
+    #[test]
+    fn money_is_short() {
+        for (usd, text) in [(0.0, "$0"), (1.5, "$1.5"), (12.34, "$12.34"), (10.0, "$10"), (100.0, "$100"), (0.0033, "$0.0033"), (0.00001, "$0"), (0.1, "$0.1"), (0.999, "$1")] {
+            assert_eq!(money(usd), text);
+        }
     }
 
     #[test]

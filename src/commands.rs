@@ -11,13 +11,15 @@ use ratatui::style::Color;
 use crate::App;
 use crate::ask::{Ai, Pick, any_ai};
 use crate::community::Tab;
+pub(crate) use crate::os::home;
+use crate::os::WINDOWS;
 use crate::ui::{ACCENT, BLUE, Click, ERROR, TEXT};
 
 // Places the Rust Academy book may be; `book` opens the first one that exists.
 fn books() -> [PathBuf; 2] {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join(r"AppData\Local"));
     [
-        home().join(r"rust-practice\rust-academy\index.html"),
+        home().join("rust-practice").join("rust-academy").join("index.html"),
         local.join(r"Claude-Data\anthropicpbc.claude_fnn82j28hfe8t\scratch-workspaces\052b051d-034b-4a6e-9309-2856ce7addbb\8f58921a-714f-4192-9123-5f025aa4a27a\scratch-2026-12-17-efb5f0\rust-academy\index.html"),
     ]
 }
@@ -45,7 +47,7 @@ const PROGRAMS: [(&str, &str, Option<&str>); 21] = [
     ("version", "rustc --version; cargo --version; rustup --version", None),
     ("rustup", "rustup update", None),
     ("git", "git", Some("git WORDS   e.g. git status")),
-    ("pwd", "(Get-Location).Path", None),
+    ("pwd", if WINDOWS { "(Get-Location).Path" } else { "pwd" }, None),
 ];
 
 /// Every Velora command for the suggestion list: (name, what to type after it, what it does).
@@ -105,6 +107,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("changelog", "", "What is new in each version"),
     ("credits", "", "Who made Velora Terminal"),
     ("update", "", "Get the newest version of Velora"),
+    ("downloads", "", "Get Velora for another computer: Windows, Linux or macOS"),
     ("guide", "", "Show the first-time guide again"),
     ("undo", "", "Take back what Claude or Codex changed in your files"),
     ("redo", "", "Make that change again after undo"),
@@ -112,7 +115,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("newchat", "", "Start a new chat (it forgets the old one)"),
     ("ultracode", "on/off", "Turn Ultracode on or off"),
     ("fastmode", "on/off", "Turn fast mode on or off"),
-    ("notes", "", "Open NOTES.md in Notepad to plan your project"),
+    ("notes", "", "Open NOTES.md to plan your project"),
     ("note", "TEXT", "Add a line to NOTES.md"),
     // The real Rust tools, typed in full. These are not Velora shortcuts: they run as normal shell commands.
     ("cargo", "", "Rust's build tool (shows its help)"),
@@ -356,16 +359,17 @@ pub(crate) const HELP: &[&str] = &[
     "  changelog         what is new in each version",
     "  credits           who made Velora Terminal",
     "  update            get the newest version of Velora",
+    "  downloads         get Velora for Windows, Linux or macOS",
     "  guide             show the first-time guide again",
     "Plans:",
-    "  notes             open NOTES.md in Notepad to plan your project",
+    "  notes             open NOTES.md to plan your project",
     "  note TEXT         add a line to NOTES.md",
     "All Rust tools:",
     "  cargo rustc rustup  type one and see every command in the Tab list",
     "Other:",
     "  cd FOLDER         go into a folder (cd .. goes back up)",
     "  pwd  git WORDS    show the folder, or run git",
-    "  anything else     runs as a PowerShell command",
+    if WINDOWS { "  anything else     runs as a PowerShell command" } else { "  anything else     runs in the shell, like in any terminal" },
     "  clear  exit       clear the screen, or close",
     "  Ctrl+R            search the commands you typed before",
     "  Shift+Tab         the next mode: rust, python, claude or codex (the ones you have)",
@@ -414,7 +418,9 @@ pub(crate) enum Action {
     /// model / effort: choose what ask uses.
     Model,
     Effort,
-    /// notes: open NOTES.md in Notepad. note TEXT: add a line to it.
+    /// downloads: Velora for another system.
+    Downloads,
+    /// notes: open NOTES.md. note TEXT: add a line to it.
     Notes,
     Note(String),
     Cd(String),
@@ -467,6 +473,7 @@ pub(crate) fn parse(input: &str) -> Action {
         "changelog" => return Action::Changelog,
         "credits" => return Action::Credits,
         "update" | "upgrade" => return Action::Update,
+        "downloads" | "download" | "os" => return Action::Downloads,
         "theme" => return Action::Theme(arg.to_lowercase()),
         "color" | "colour" | "colors" | "colours" => return Action::Color(arg.to_lowercase()),
         "logo" => return Action::Logo(arg.trim_matches('"').to_string()),
@@ -498,11 +505,6 @@ pub(crate) fn parse(input: &str) -> Action {
         None if word.starts_with('/') => Action::Unknown(word.to_string()),
         None => Action::Shell(input.to_string()),
     }
-}
-
-/// The user's home folder, e.g. C:\Users\you.
-pub(crate) fn home() -> PathBuf {
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()))
 }
 
 /// Where `cd <dir>` should go: no folder or ~ means home, and ~\x means a folder inside home. The ways other
@@ -561,7 +563,6 @@ fn append_note(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Velora Terminal's own folder, where the log for Claude and the /rust flag live.
-/// Is Claude Code on this computer? (claude.exe in the usual place or on the PATH.)
 /// The "color" list: each of your colours, written in that colour (too-dark ones in gray, to stay readable).
 pub(crate) fn color_lines() -> Vec<(String, Color)> {
     let colours = crate::mytheme::colours();
@@ -607,12 +608,9 @@ impl Action {
     }
 }
 
+/// Is Claude Code on this computer? (In the usual place or on the PATH.)
 pub(crate) fn claude_installed() -> bool {
-    let usual = home().join(".local").join("bin").join("claude.exe");
-    let on_path = std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| ["claude.exe", "claude.cmd"].iter().any(|name| dir.join(name).exists()))
-    });
-    usual.exists() || on_path
+    crate::os::claude().exists() || crate::os::find("claude").is_some()
 }
 
 impl App {
@@ -795,6 +793,17 @@ impl App {
                     }
                 }
             }
+            Action::Downloads => {
+                let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+                ratatui::restore();
+                let picked = crate::update::downloads(&self.theme)?;
+                self.come_back(terminal)?;
+                match picked {
+                    Some((system, link, Ok(()))) => self.say(&format!("Opening Velora for {system} in your browser: {link}"), ACCENT),
+                    Some((_, link, Err(e))) => self.say(&format!("x Could not open {link}: {e}"), ERROR),
+                    None => {}
+                }
+            }
             Action::Credits => {
                 self.say(concat!("Velora Terminal v", env!("CARGO_PKG_VERSION")), ACCENT);
                 self.say("Made by Crumbs, who built everything.", ACCENT);
@@ -847,9 +856,8 @@ impl App {
             Action::Logo(file) => self.change_logo(&file),
             Action::Share => self.share(),
             Action::GitHub => {
-                // Windows' own way to open a link in your usual browser.
                 let link = concat!("https://github.com/", "crumbsssssss/velora-terminal");
-                match Command::new("rundll32").args(["url.dll,FileProtocolHandler", link]).spawn() {
+                match crate::os::open_link(link) {
                     Ok(_) => self.say(&format!("Opening {link} in your browser… Velora is open source (MIT licence)."), ACCENT),
                     Err(e) => self.say(&format!("x Could not open the link: {e}"), ERROR),
                 }
@@ -884,8 +892,8 @@ impl App {
                 Err(e) => self.say(&format!("Could not write {NOTES}: {e}"), Color::LightRed),
             },
             Action::Book => match books().iter().find(|path| path.exists()) {
-                // PowerShell writes a ' inside '...' as ''.
-                Some(path) => self.shell(&format!("Start-Process '{}'", path.display().to_string().replace('\'', "''"))),
+                Some(path) if WINDOWS => self.shell(&format!("Start-Process {}", crate::os::quoted(&path.display().to_string()))),
+                Some(path) => self.shell(&format!("{} {}", if crate::os::MAC { "open" } else { "xdg-open" }, crate::os::quoted(&path.display().to_string()))),
                 None => {
                     self.say("Could not find the Rust Academy book. Looked in:", Color::LightRed);
                     books().iter().for_each(|path| self.say(&format!("  {}", path.display()), Color::LightRed));
@@ -893,7 +901,7 @@ impl App {
             },
             Action::Cd(dir) => {
                 if let Err(e) = std::env::set_current_dir(cd_target(&dir)) {
-                    let why = if e.kind() == io::ErrorKind::NotFound { "there's no folder with that name here. Type dir to see what is".into() } else { e.to_string() };
+                    let why = if e.kind() == io::ErrorKind::NotFound { "there's no folder with that name here. Type ls to see what is".into() } else { e.to_string() };
                     self.say(&format!("x cd {dir}: {why}."), ERROR);
                 }
             }
@@ -937,14 +945,14 @@ impl App {
         self.running = Some(running);
     }
 
-    /// Starts a PowerShell command in the background; main.rs shows its output as it comes.
+    /// Starts a command in the background; main.rs shows its output as it comes.
     fn shell(&mut self, cmd: &str) {
         if self.busy() {
             return;
         }
         match crate::runner::start(cmd) {
             Ok(running) => self.running = Some(running),
-            Err(e) => self.say(&format!("Could not start PowerShell: {e}"), Color::LightRed),
+            Err(e) => self.say(&format!("Could not start {}: {e}", crate::os::SHELL), Color::LightRed),
         }
     }
 
@@ -965,7 +973,7 @@ impl App {
         self.asking
     }
 
-    /// notes: opens NOTES.md (made from a small template if missing) in Windows Notepad.
+    /// notes: opens NOTES.md (made from a small template if missing) in the usual editor (Notepad on Windows).
     fn open_notes(&mut self) {
         let path = Path::new(NOTES);
         if !path.exists() {
@@ -973,10 +981,10 @@ impl App {
                 return self.say(&format!("Could not make {NOTES}: {e}"), Color::LightRed);
             }
         }
-        // Notepad gets its own window; we don't wait for it to close.
-        match Command::new("notepad.exe").arg(path).spawn() {
-            Ok(_) => self.say(&format!("Opened {NOTES} in Notepad. Save it there; ask reads it."), ACCENT),
-            Err(e) => self.say(&format!("Could not open Notepad: {e}"), Color::LightRed),
+        // It gets its own window; we don't wait for it to close.
+        match crate::os::edit(path) {
+            Ok(_) => self.say(&format!("Opened {NOTES} in your text editor. Save it there; ask reads it."), ACCENT),
+            Err(e) => self.say(&format!("Could not open your text editor: {e}"), Color::LightRed),
         }
     }
 
@@ -1003,7 +1011,7 @@ impl App {
     fn change_logo(&mut self, file: &str) {
         match file {
             "" => {
-                self.say("Type logo and a picture file, e.g. logo C:\\Pictures\\cat.png (or drag the file in).", ACCENT);
+                self.say(&format!("Type logo and a picture file, e.g. logo {} (or drag the file in).", if WINDOWS { "C:\\Pictures\\cat.png" } else { "~/Pictures/cat.png" }), ACCENT);
                 self.say("logo reset brings Velora's logo back. Its colours: theme mine, then color logo #HEX and color mark #HEX.", ACCENT);
             }
             "reset" => {
@@ -1022,7 +1030,7 @@ impl App {
                 match crate::logo::use_picture(&path) {
                     Ok(()) => {
                         self.show_logo();
-                        self.say("That's your logo now: here, on the desktop and in the taskbar. logo reset brings the normal one back.", ACCENT);
+                        self.say(if WINDOWS { "That's your logo now: here, on the desktop and in the taskbar. logo reset brings the normal one back." } else { "That's your logo now. logo reset brings the normal one back." }, ACCENT);
                     }
                     Err(why) => self.say(&format!("x Could not use it: {why}"), ERROR),
                 }
@@ -1110,7 +1118,7 @@ impl App {
                 .spawn()
         };
         // Claude's installer puts it in ~\.local\bin, which isn't always on PATH.
-        let local = home().join(".local").join("bin").join("claude.exe");
+        let local = crate::os::claude();
         self.take_over(terminal, "Claude Code", &intro, Some(&flag), || start("claude".as_ref()).or_else(|e| if local.exists() { start(&local) } else { Err(e) }))
     }
 
@@ -1122,7 +1130,7 @@ impl App {
         crate::ui::selection_colour(None); // it uses the window's own colours
         ratatui::restore();
         // It switches the window's keyboard into special modes; save them so we can put them back.
-        let input_mode = console_input_mode();
+        let input_mode = crate::os::keyboard_mode();
         println!("{intro}");
         let result = start().and_then(|mut program| loop {
             // Wait for it to exit by itself (/exit), or close it when velora was typed.
@@ -1139,7 +1147,8 @@ impl App {
         });
 
         // It may have been closed mid-way, so undo the keyboard and mouse modes it left on.
-        reset_terminal(input_mode);
+        reset_terminal();
+        crate::os::set_keyboard_mode(input_mode);
         self.come_back(terminal)?;
         // Throw away keys pressed while it was closing, so they don't land in the input box.
         while ratatui::crossterm::event::poll(std::time::Duration::ZERO)? {
@@ -1162,38 +1171,54 @@ pub(crate) fn desktop() -> PathBuf {
     ["OneDrive\\Desktop", "Desktop"].map(|d| home().join(d)).into_iter().find(|d| d.exists()).unwrap_or_else(home)
 }
 
-/// Windows' own tar, which also makes and opens zip files.
+/// The tar that comes with Windows and macOS, which also makes and opens zip files. (Linux has another one:
+/// there zip and unzip do that.)
 pub(crate) fn tar() -> Command {
-    let mut tar = Command::new(PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join("tar.exe"));
+    let mut tar = if WINDOWS {
+        Command::new(PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join("tar.exe"))
+    } else {
+        Command::new("tar")
+    };
     tar.stdin(std::process::Stdio::null());
     tar
 }
 
+/// True on Linux, where zips need the programs zip and unzip.
+pub(crate) const ZIP_PROGRAMS: bool = !WINDOWS && !crate::os::MAC;
+pub(crate) const NO_ZIP: &str = "zip and unzip aren't on this computer. Install them first, e.g. sudo apt install zip unzip";
+
 /// Zips a folder, without what gets made again anyway (target, .venv) and .git.
 pub(crate) fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(zip); // a fresh zip, not one added to
+    let (above, name) = (folder.parent().unwrap_or(folder), folder.file_name().unwrap_or_default());
+    if ZIP_PROGRAMS {
+        // -y keeps links as links. "./" so a folder called -x isn't read as an option.
+        let made = Command::new("zip")
+            .args(["-q", "-r", "-y"])
+            .arg(zip)
+            .arg(Path::new(".").join(name))
+            .args(["-x", "*/target/*", "*/.git/*", "*/.venv/*", "*/__pycache__/*"])
+            .current_dir(above)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|_| NO_ZIP.to_string())?;
+        return if made.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&made.stdout).trim().to_string()) };
+    }
     let made = tar()
         .args(["-a", "-c", "-f"]) // -a picks the format from ".zip"
         .arg(zip)
         .args(["--exclude=target", "--exclude=.git", "--exclude=.venv", "--exclude=__pycache__", "-C"])
-        .arg(folder.parent().unwrap_or(folder))
-        .arg(folder.file_name().unwrap_or_default())
+        .arg(above)
+        .arg(name)
         .output()
         .map_err(|e| e.to_string())?;
     if made.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&made.stderr).trim().to_string()) }
 }
 
-/// The Windows console's keyboard (input) mode, so it can be put back after Claude changes it.
-fn console_input_mode() -> Option<u32> {
-    let handle = crossterm_winapi::Handle::current_in_handle().ok()?;
-    crossterm_winapi::ConsoleMode::from(handle).mode().ok()
-}
-
 /// Turns off the modes Claude leaves on when it is closed mid-way, which otherwise make keys
 /// arrive as codes like "[97;5u" and mouse moves like "[<35;24;41M":
-/// kitty keyboard keys, mouse tracking, focus and paste reports, special arrow keys,
-/// and puts the console's saved keyboard mode back.
-fn reset_terminal(input_mode: Option<u32>) {
+/// kitty keyboard keys, mouse tracking, focus and paste reports, special arrow keys.
+fn reset_terminal() {
     use std::io::Write;
     let codes = concat!(
         "\x1b[=0;1u\x1b[<10u",                                     // kitty keyboard: no flags, pop its stack
@@ -1205,9 +1230,6 @@ fn reset_terminal(input_mode: Option<u32>) {
     let mut out = io::stdout();
     let _ = out.write_all(codes.as_bytes());
     let _ = out.flush();
-    if let (Some(mode), Ok(handle)) = (input_mode, crossterm_winapi::Handle::current_in_handle()) {
-        let _ = crossterm_winapi::ConsoleMode::from(handle).set_mode(mode);
-    }
 }
 
 /// The --settings JSON for Claude: each prompt is sent to `"<exe>" --rust-hook`,
@@ -1397,6 +1419,13 @@ mod tests {
 
     #[test]
     fn claude_opens_in_a_project_folder_not_home() {
+        if !WINDOWS {
+            let home = Path::new("/home/you");
+            assert_eq!(claude_folder(home, home), home.join("rust-practice"));
+            assert_eq!(claude_folder(Path::new("/"), home), home.join("rust-practice"));
+            assert_eq!(claude_folder(Path::new("/home/you/hello"), home), Path::new("/home/you/hello"));
+            return;
+        }
         let home = Path::new(r"C:\Users\you");
         let practice = home.join("rust-practice");
         assert_eq!(claude_folder(home, home), practice);

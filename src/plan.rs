@@ -11,7 +11,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Color, Stylize};
 use ratatui::text::{Line, Span};
 
-use crate::commands::{data_dir, home};
+use crate::commands::data_dir;
 use crate::ui::{ACCENT, BLUE, TEXT};
 
 static READY: AtomicBool = AtomicBool::new(false);
@@ -66,7 +66,7 @@ fn current() -> String {
     if !crate::commands::claude_installed() {
         return String::new();
     }
-    let local = home().join(".local").join("bin").join("claude.exe");
+    let local = crate::os::claude();
     let run = |program: &std::path::Path| {
         Command::new(program).args(["auth", "status", "--json"]).stdin(Stdio::null()).stderr(Stdio::null()).output()
     };

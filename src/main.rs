@@ -10,6 +10,7 @@ mod commands;
 mod community;
 mod logo;
 mod mytheme;
+mod os;
 mod runner;
 mod scan;
 mod select;
@@ -20,7 +21,14 @@ mod python_words;
 mod question;
 mod remote;
 mod setup;
+#[cfg(windows)]
 mod taskbar;
+/// Only Windows needs help with its taskbar button.
+#[cfg(not(windows))]
+mod taskbar {
+    pub(crate) fn apply(_icon: &std::path::Path) {}
+    pub(crate) fn restore() {}
+}
 mod undo;
 mod update;
 mod ui;
@@ -717,7 +725,7 @@ impl App {
             use ratatui::crossterm::cursor::MoveTo;
             use std::io::Write;
             if self.logo_cache.0 != self.theme || self.logo_cache.1.is_empty() {
-                self.logo_cache = (self.theme.clone(), logo::sixel(&logo::pixels(&self.theme, self.logo_pixels), self.logo_pixels, 0));
+                self.logo_cache = (self.theme.clone(), logo::picture(&logo::pixels(&self.theme, self.logo_pixels), self.logo_pixels, self.logo_columns - 1));
             }
             let (x, y) = self.logo_at.unwrap_or_default();
             let mut out = io::stdout();
@@ -858,9 +866,7 @@ impl App {
                     // VS Code's `code --goto file:line:column` opens the file at that spot.
                     Click::File(place) => self.open_place(&place),
                     Click::Link(link) => {
-                        // Windows' own way to open a link in your usual browser.
-                        let opened = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &link]).spawn();
-                        match opened {
+                        match crate::os::open_link(&link) {
                             Ok(_) => self.say(&format!("Opening {link} in your browser…"), ACCENT),
                             Err(e) => self.say(&format!("x Could not open the link: {e}"), ERROR),
                         }
@@ -873,10 +879,8 @@ impl App {
 }
 
 impl App {
-    /// Opens a clicked file in VS Code at its line (or in File Explorer without VS Code); a folder in File Explorer.
+    /// Opens a clicked file in VS Code at its line; a folder in File Explorer (or Finder…), and files too without VS Code.
     fn open_place(&mut self, place: &str) {
-        use std::os::windows::process::CommandExt; // raw_arg: explorer needs /select,"path" exactly
-        use std::process::Command;
         // A short path is from the current folder, or from the folder Claude works in.
         let find = |name: &str| {
             let path = match name.strip_prefix('~') {
@@ -893,18 +897,16 @@ impl App {
             return self.say(&format!("x Couldn't find {place}"), ERROR);
         };
         let line = place[name.len()..].split(' ').next().unwrap_or(""); // ":4:20", or nothing
-        let shown = full.display().to_string().replace('/', "\\");
-        let vs_code = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|dir| dir.join("code.cmd")).find(|code| code.exists()));
-        let opened = if full.is_dir() {
-            Command::new("explorer").raw_arg(format!("\"{shown}\"")).spawn()
-        } else if let Some(code) = vs_code.as_ref().filter(|_| !full.extension().is_some_and(|e| ["zip", "exe", "png", "jpg", "ico"].contains(&e.to_string_lossy().to_lowercase().as_str()))) {
+        let shown = full.display().to_string();
+        let shown = if os::WINDOWS { shown.replace('/', "\\") } else { shown };
+        let vs_code = os::find("code").filter(|_| !full.is_dir() && !full.extension().is_some_and(|e| ["zip", "exe", "png", "jpg", "ico"].contains(&e.to_string_lossy().to_lowercase().as_str())));
+        let opened = match &vs_code {
             // Not through cmd /C: there a file named "a&calc.txt" would start calc.
-            Command::new(code).arg("--goto").arg(format!("{shown}{line}")).spawn()
-        } else {
-            Command::new("explorer").raw_arg(format!("/select,\"{shown}\"")).spawn()
+            Some(code) => std::process::Command::new(code).arg("--goto").arg(format!("{shown}{line}")).spawn().map(|_| ()),
+            None => os::show(std::path::Path::new(&shown)),
         };
         match opened {
-            Ok(_) if full.is_dir() || vs_code.is_none() => self.say(&format!("Showing {shown} in File Explorer…"), ACCENT),
+            Ok(_) if vs_code.is_none() => self.say(&format!("Showing {shown} in {}…", os::FILES), ACCENT),
             Ok(_) => self.say(&format!("Opening {shown} in VS Code…"), ACCENT),
             Err(e) => self.say(&format!("x Could not open it: {e}"), ERROR),
         }
@@ -915,6 +917,12 @@ impl App {
 /// which arrives like typed keys. None if no answer comes quickly.
 fn cell_pixels() -> Option<(u16, u16)> {
     use std::io::Write;
+    if !os::WINDOWS {
+        // Linux and macOS know the window's size in pixels, if the terminal told them.
+        let window = ratatui::crossterm::terminal::window_size().ok()?;
+        let size = (window.width.checked_div(window.columns)?, window.height.checked_div(window.rows)?);
+        return Some(size).filter(|(width, height)| *width > 0 && *height > 0);
+    }
     let mut out = io::stdout();
     out.write_all(b"\x1b[16t").ok()?;
     out.flush().ok()?;
@@ -992,6 +1000,8 @@ fn completions(input: &str, python: bool) -> Vec<&'static (&'static str, &'stati
 
 /// Stops Windows itself from closing Velora on Ctrl+C, which it does when a program running in
 /// Velora changed the console's settings. Programs started from here don't inherit this.
+/// (On Linux and macOS, Ctrl+C is a key like any other while Velora is open.)
+#[cfg(windows)]
 fn ignore_ctrl_c() {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -1010,6 +1020,7 @@ fn main() -> io::Result<()> {
     // programs we start, like cargo and claude. Removing it here also cleans what they inherit.
     // SAFETY: no other threads exist yet, so nothing else can read the environment at the same time.
     unsafe { std::env::remove_var("NO_COLOR") };
+    os::add_usual_folders();
     if std::env::args().any(|arg| arg == "--rust-hook") {
         return commands::rust_hook();
     }
@@ -1052,6 +1063,7 @@ fn main() -> io::Result<()> {
     remote::check_in_background(); // Remote Control, still on from last time?
     plan::check_in_background(); // Claude Code and a Pro, Max or Ultra plan? (shows the Claude features)
     taskbar::apply(&logo::icon_path(&app.theme)); // own taskbar button
+    #[cfg(windows)]
     ignore_ctrl_c();
     let result = app.run(&mut terminal);
     taskbar::restore();

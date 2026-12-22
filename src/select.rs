@@ -85,8 +85,10 @@ fn tidy(keys: &str, keep: bool) -> (String, bool) {
     (if keep { text.replace('\t', "    ") } else { text.replace(['\n', '\t'], " ") }, enter)
 }
 
+#[cfg(windows)]
 type Handle = *mut std::ffi::c_void;
 
+#[cfg(windows)]
 #[link(name = "user32")]
 unsafe extern "system" {
     fn OpenClipboard(window: Handle) -> i32;
@@ -94,6 +96,7 @@ unsafe extern "system" {
     fn SetClipboardData(format: u32, memory: Handle) -> Handle;
     fn CloseClipboard() -> i32;
 }
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GlobalAlloc(flags: u32, bytes: usize) -> Handle;
@@ -103,6 +106,7 @@ unsafe extern "system" {
 }
 
 /// Puts text on the Windows clipboard.
+#[cfg(windows)]
 fn set_clipboard(text: &str) -> std::io::Result<()> {
     if cfg!(test) {
         return Ok(()); // tests leave your clipboard alone
@@ -137,6 +141,37 @@ fn set_clipboard(text: &str) -> std::io::Result<()> {
         CloseClipboard();
         result
     }
+}
+
+/// Puts text on the clipboard with the system's own program. Without one (or far away, over ssh) the terminal
+/// itself is asked to do it (OSC 52).
+#[cfg(not(windows))]
+fn set_clipboard(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    if cfg!(test) {
+        return Ok(()); // tests leave your clipboard alone
+    }
+    let programs: &[&[&str]] = if crate::os::MAC {
+        &[&["pbcopy"]]
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        &[&["wl-copy"], &["xclip", "-selection", "clipboard"]]
+    } else if std::env::var_os("DISPLAY").is_some() {
+        &[&["xclip", "-selection", "clipboard"], &["xsel", "-ib"]]
+    } else {
+        &[]
+    };
+    for program in programs {
+        let started = Command::new(program[0]).args(&program[1..]).env("LC_CTYPE", "UTF-8").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        let Ok(mut child) = started else { continue };
+        let written = child.stdin.take().is_some_and(|mut input| input.write_all(text.as_bytes()).is_ok());
+        if child.wait()?.success() && written {
+            return Ok(());
+        }
+    }
+    let mut out = std::io::stdout();
+    write!(out, "\x1b]52;c;{}\x07", crate::base64(text.as_bytes()))?;
+    out.flush()
 }
 
 /// The rows of a drag, top to bottom: (row, first column, last column).

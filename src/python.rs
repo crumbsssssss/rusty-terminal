@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use crate::commands::Action;
+use crate::os::{WINDOWS, quoted};
 
 /// The commands of python mode: (name, what to type after it, what it does).
 pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
@@ -41,10 +42,13 @@ pub(crate) const HELP: &[&str] = &[
     "  rust              go to rust mode (Shift+Tab goes round)",
 ];
 
+/// The Python of a project with its own packages.
+const OWN: &str = if WINDOWS { r".\.venv\Scripts\python.exe" } else { "./.venv/bin/python" };
+
 /// Which Python this computer has and its version ("Python 3.13.14"), once it was found.
 static FOUND: Mutex<Option<(&'static str, &'static str)>> = Mutex::new(None);
 
-/// Looks for Python: `python` or `py`, or else in the folders its installer uses (when it isn't on
+/// Looks for Python: `python` or `py` (`python3` on Linux and macOS), or else in the folders its installer uses (when it isn't on
 /// the PATH). Windows has a fake python that only opens the Store, so each one has to say its version.
 fn find() -> Option<(&'static str, &'static str)> {
     let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
@@ -55,7 +59,12 @@ fn find() -> Option<(&'static str, &'static str)> {
         inside.retain(|path| path.file_name().is_some_and(|name| ["python3", "bin"].iter().any(|start| name.to_string_lossy().to_lowercase().starts_with(start))));
         inside.sort_by_key(|path| std::cmp::Reverse(path.to_string_lossy().len())); // Python313 before Python39
         let usual = inside.into_iter().map(|path| path.join("python.exe")).filter(|path| path.exists()).map(|path| path.display().to_string());
-        *found = ["python".to_string(), "py".to_string()].into_iter().chain(usual).find_map(|name| {
+        // A Mac without Apple's developer tools has a python3 that only opens a window to install them.
+        let fake = crate::os::MAC
+            && crate::os::find("python3").is_some_and(|path| path.starts_with("/usr/bin"))
+            && !Command::new("xcode-select").arg("-p").output().is_ok_and(|out| out.status.success());
+        let names: &[&str] = if WINDOWS { &["python", "py"] } else if fake { &[] } else { &["python3", "python"] };
+        *found = names.iter().map(|name| name.to_string()).chain(usual).find_map(|name| {
             let out = Command::new(&name).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
             let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
             // Found once and kept until Velora closes, so these two can stay forever.
@@ -76,7 +85,7 @@ pub(crate) fn version() -> Option<&'static str> {
 
 /// The Python for this folder: the project's own, with its packages, or the computer's.
 pub(crate) fn for_folder(folder: &Path) -> Option<PathBuf> {
-    let own = folder.join(r".venv\Scripts\python.exe");
+    let own = folder.join(OWN);
     if own.exists() { Some(own) } else { program().map(PathBuf::from) }
 }
 
@@ -124,7 +133,11 @@ fn is_code(line: &str, names: &[String]) -> bool {
         || (yours && !command && (rest.is_empty() || sum))
 }
 
-pub(crate) const MISSING: &str = "Python isn't on this computer. Get it from https://www.python.org/downloads/ and tick \"Add python.exe to PATH\".";
+pub(crate) const MISSING: &str = if WINDOWS {
+    "Python isn't on this computer. Get it from https://www.python.org/downloads/ and tick \"Add python.exe to PATH\"."
+} else {
+    "Python isn't on this computer. Get it from https://www.python.org/downloads/"
+};
 
 /// The .py files right in this folder.
 fn files(folder: &Path) -> Vec<String> {
@@ -146,11 +159,6 @@ fn in_rust_project(folder: &Path) -> bool {
 pub(crate) fn not_rust(cmd: &str, folder: &Path) -> Option<&'static str> {
     let needs_project = ["run", "build", "release", "check", "test", "bench", "fmt", "clippy", "clean", "doc", "add", "remove", "tree"];
     (needs_project.contains(&cmd) && !in_rust_project(folder) && is_project(folder)).then_some("This is a Python project. Type python to go to python mode, then try again.")
-}
-
-/// 'text' for PowerShell, which writes a ' inside as ''.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
 }
 
 /// Turns a line typed in python mode into an Action. `names` are the ones you made in Python.
@@ -185,10 +193,11 @@ pub(crate) fn parse(input: &str, folder: &Path, names: &[String]) -> Action {
         _ => return crate::commands::parse(input),
     }
     let Some(python) = program() else { return say(MISSING) };
-    let own = r".\.venv\Scripts\python.exe";
+    let own = OWN;
     let has_own = folder.join(own).exists();
     // -u and UTF8: output shows at once, and emoji work.
-    let python = format!("$env:PYTHONUNBUFFERED='1'; $env:PYTHONUTF8='1'; & {}", quoted(if has_own { own } else { python }));
+    let start = if WINDOWS { "$env:PYTHONUNBUFFERED='1'; $env:PYTHONUTF8='1'; &" } else { "PYTHONUNBUFFERED=1 PYTHONUTF8=1" };
+    let python = format!("{start} {}", quoted(if has_own { own } else { python }));
     match cmd {
         "version" => return Action::Shell(format!("{python} --version")),
         "python" | "py" => return Action::Shell(format!("{python} {arg}")),
@@ -206,7 +215,11 @@ pub(crate) fn parse(input: &str, folder: &Path, names: &[String]) -> Action {
         ("pip", ("install", rest)) if !rest.starts_with('-') => ("add", rest.trim()),
         _ => (cmd, arg),
     };
-    let make_own = format!("if (!(Test-Path {own})) {{ 'Making this project''s own package folder (.venv)...'; {python} -m venv .venv }}; & {own} -m pip");
+    let make_own = if WINDOWS {
+        format!("if (!(Test-Path {own})) {{ 'Making this project''s own package folder (.venv)...'; {python} -m venv .venv }}; & {own} -m pip")
+    } else {
+        format!("[ -e {own} ] || {{ echo \"Making this project's own package folder (.venv)...\"; {python} -m venv .venv; }}; {own} -m pip")
+    };
     let packages: Vec<&str> = arg.split_whitespace().collect();
     let odd = packages.iter().any(|name| !name.starts_with(|c: char| c.is_ascii_alphanumeric()) || !name.chars().all(|c| c.is_ascii_alphanumeric() || "._-[]=<>~!,".contains(c)));
     Action::Shell(match cmd {
@@ -220,14 +233,21 @@ pub(crate) fn parse(input: &str, folder: &Path, names: &[String]) -> Action {
             };
             format!("{python} {} {rest}", quoted(&file)).trim_end().to_string()
         }
+        "check" if !WINDOWS => format!(r"{python} -m compileall -q -x '[\\/]\.venv[\\/]' . && echo 'No typing mistakes found.'"),
         "check" => format!(r"{python} -m compileall -q -x '[\\/]\.venv[\\/]' .; if ($LASTEXITCODE) {{ exit 1 }} else {{ 'No typing mistakes found.' }}"),
-        "test" if folder.join(r".venv\Lib\site-packages\pytest").exists() => format!("{python} -m pytest {arg}").trim_end().to_string(),
+        "test" if has_pytest(folder) => format!("{python} -m pytest {arg}").trim_end().to_string(),
         "test" => format!("{python} -m unittest {arg}").trim_end().to_string(),
         "add" | "remove" if packages.is_empty() => return Action::Usage(if cmd == "add" { "add PACKAGE   e.g. add requests" } else { "remove PACKAGE   e.g. remove requests" }),
         "add" | "remove" if odd => return say("That doesn't look like a package name. Use it like this: add requests"),
         "add" => {
             let names = packages.iter().map(|name| quoted(name)).collect::<Vec<_>>();
             // Then note it in requirements.txt, unless it's in there already.
+            if !WINDOWS {
+                return Action::Shell(format!(
+                    "{make_own} install --disable-pip-version-check {0} && for p in {0}; do grep -qxF -- \"$p\" requirements.txt 2>/dev/null || echo \"$p\" >> requirements.txt; done",
+                    names.join(" ")
+                ));
+            }
             format!(
                 "{make_own} install --disable-pip-version-check {}; if ($LASTEXITCODE) {{ exit 1 }}; foreach ($p in {}) {{ if (!(Test-Path requirements.txt) -or @(Get-Content requirements.txt) -notcontains $p) {{ Add-Content requirements.txt $p }} }}",
                 names.join(" "),
@@ -238,6 +258,11 @@ pub(crate) fn parse(input: &str, folder: &Path, names: &[String]) -> Action {
         "remove" => {
             let names = packages.join(" ");
             let any = packages.iter().map(|name| name.replace('.', r"\.")).collect::<Vec<_>>().join("|");
+            if !WINDOWS {
+                return Action::Shell(format!(
+                    "{own} -m pip uninstall -y {names} && if [ -f requirements.txt ]; then grep -viE '^({any})[[:space:]]*([=<>~!;[]|$)' requirements.txt > requirements.tmp; mv requirements.tmp requirements.txt; fi"
+                ));
+            }
             format!(
                 r"& {own} -m pip uninstall -y {names}; if ($LASTEXITCODE) {{ exit 1 }}; if (Test-Path requirements.txt) {{ $left = @(Get-Content requirements.txt | Where-Object {{ $_ -notmatch '^({any})\s*([\[=<>~!;]|$)' }}); Set-Content requirements.txt $left }}"
             )
@@ -245,9 +270,15 @@ pub(crate) fn parse(input: &str, folder: &Path, names: &[String]) -> Action {
         "install" if !folder.join("requirements.txt").exists() => return say("There's no requirements.txt here, so there's nothing to get."),
         "install" => format!("{make_own} install --disable-pip-version-check -r requirements.txt"),
         "packages" if !has_own => return say("This project has no packages yet. Add one with add PACKAGE."),
-        "packages" => format!("& {own} -m pip list --disable-pip-version-check"),
+        "packages" => format!("{}{own} -m pip list --disable-pip-version-check", if WINDOWS { "& " } else { "" }),
         _ => format!("{python} -m pip {arg}"),
     })
+}
+
+/// Has the project pytest? (Its packages are in .venv\Lib, or in .venv/lib/python3.13 on Linux and macOS.)
+fn has_pytest(folder: &Path) -> bool {
+    let inside = std::fs::read_dir(folder.join(".venv/lib")).into_iter().flatten().flatten().map(|entry| entry.path());
+    inside.chain([folder.join(".venv/Lib")]).any(|lib| lib.join("site-packages/pytest").exists())
 }
 
 /// new NAME: a folder with a main.py. The .venv is made by the first `add`, as it takes a while.
@@ -296,13 +327,13 @@ mod tests {
         let py = folder("py", &["main.py", "game.py"]);
         let rs = folder("rs", &["Cargo.toml"]);
         // The same words run Python here, and cargo in rust mode.
-        assert!(shell(parse("run 5", &py)).ends_with("& 'python' 'main.py' 5"));
+        assert!(shell(parse("run 5", &py)).ends_with("'python' 'main.py' 5"));
         assert!(shell(parse("run game.py", &py)).ends_with("'game.py'"));
         assert_eq!(crate::commands::parse("run 5"), Action::Shell("cargo run 5".into()));
         for line in ["run", "check", "test", "add requests", "pip install requests", "pip list"] {
             assert!(!shell(parse(line, &py)).contains("cargo"), "{line}");
         }
-        assert!(shell(parse("pip install requests", &py)).contains(r".\.venv\Scripts\python.exe -m pip install"));
+        assert!(shell(parse("pip install requests", &py)).contains(&format!("{OWN} -m pip install")));
         // In the other language's project, each one says where to go instead of running.
         assert!(matches!(parse("run", &rs), Action::Say(text) if text.contains("Rust project")));
         assert!(not_rust("run", &py).is_some());

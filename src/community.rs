@@ -117,7 +117,7 @@ fn read_list(text: &str) -> Option<Vec<Entry>> {
 }
 
 fn curl(url: &str, seconds: &str) -> Command {
-    let mut curl = Command::new("curl.exe");
+    let mut curl = Command::new(crate::os::CURL);
     curl.args(["-s", "-f", "-L", "--proto", "=https", "--proto-redir", "=https", "--max-filesize", "26214400", "--max-time", seconds, "-H", "User-Agent: velora"]);
     curl.arg(url).stdin(Stdio::null()).stderr(Stdio::null());
     curl
@@ -170,12 +170,13 @@ fn name_problem(name: &str) -> Option<String> {
     }
     let aliases = [
         "ls", "dir", "cat", "cp", "copy", "mv", "move", "rm", "del", "erase", "rd", "rmdir", "md", "mkdir", "ren", "echo", "type", "man", "ps", "kill", "sleep", "sort", "tee", "where", "select", "start", "set", "history",
-        "wget", "curl", "iex", "iwr", "irm", "icm", "gc", "gci", "gm", "sc", "si", "sp", "sls", "ssh", "sudo", "if", "for", "foreach", "while", "function", "return", "param", "pushd", "popd", "chdir", "write", "compare", "diff",
+        "wget", "curl", "iex", "iwr", "irm", "icm", "gc", "gci", "gm", "sc", "si", "sp", "sls", "ssh", "sudo", "if", "for", "foreach", "while", "function", "return", "param", "pushd", "popd", "chdir", "write", "compare", "diff", "export", "unset", "alias", "eval", "exec", "read", "trap", "test",
         "py", "pip", "python", "npm", "node", "codexmode", "pythonmode", "upgrade", "fast", "source", "colour",
     ];
     let ours = crate::commands::COMMANDS.iter().chain(crate::python::COMMANDS).any(|(command, _, _)| *command == name);
-    let windows = std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| ["exe", "cmd", "bat", "com", "ps1"].iter().any(|end| dir.join(format!("{name}.{end}")).is_file())));
-    (ours || aliases.contains(&name) || windows).then(|| format!("\"{name}\" is a command already, so a plugin can't use that name"))
+    let installed = !crate::os::WINDOWS && crate::os::find(name).is_some()
+        || std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| ["exe", "cmd", "bat", "com", "ps1"].iter().any(|end| dir.join(format!("{name}.{end}")).is_file())));
+    (ours || aliases.contains(&name) || installed).then(|| format!("\"{name}\" is a command already, so a plugin can't use that name"))
 }
 
 /// Is this really a project, plugin or extension? And the checks only that kind needs.
@@ -284,7 +285,7 @@ pub(crate) fn new_plugin(name: &str) -> Result<Vec<String>, String> {
     plugins_changed();
     Ok(vec![
         format!("Made the plugin {name}. Type {name} to try it; you're in its folder now."),
-        format!("Change {PLUGIN_FILE}: \"run\" is what the command does. It can start your own files, like: python \"{{folder}}\\{name}.py\""),
+        format!("Change {PLUGIN_FILE}: \"run\" is what the command does. It can start your own files, like: {} \"{{folder}}{}{name}.py\"", if crate::os::WINDOWS { "python" } else { "python3" }, std::path::MAIN_SEPARATOR),
         "When it's good, type submit to share it.".into(),
     ])
 }
@@ -443,7 +444,7 @@ impl Form {
     fn send(&self) -> Result<Vec<String>, String> {
         let (zip, unpacked, link) = self.pack(&desktop())?;
         let name = zip.file_name().unwrap_or_default().to_string_lossy().to_string();
-        Command::new("rundll32").args(["url.dll,FileProtocolHandler", &link]).spawn().map_err(|e| e.to_string())?;
+        crate::os::open_link(&link).map_err(|e| e.to_string())?;
         Ok(vec![
             format!("{} ({name} is on your Desktop.)", unpacked.report.title()),
             String::new(),
@@ -659,7 +660,7 @@ impl App {
 
     fn community_pages(&mut self, terminal: &mut DefaultTerminal, page: &mut Page) -> io::Result<Vec<String>> {
         let mut theme = self.theme.clone();
-        let size = self.logo_pixels;
+        let (size, columns) = (self.logo_pixels, self.logo_columns);
         let mut drawn = None; // the theme and window size the logo was drawn for
         let mut draw = |page: &mut Page, theme: &str| {
             terminal.hide_cursor()?;
@@ -669,7 +670,7 @@ impl App {
             })?;
             let now = Some((theme.to_string(), terminal.size()?));
             if drawn != now {
-                let logo = crate::logo::sixel(&crate::logo::community_pixels(theme, size), size, 0);
+                let logo = crate::logo::picture(&crate::logo::community_pixels(theme, size), size, columns - 1);
                 let mut out = io::stdout();
                 execute!(out, MoveTo(2, 0))?;
                 out.write_all(logo.as_bytes())?;

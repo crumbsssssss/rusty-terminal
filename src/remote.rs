@@ -49,7 +49,7 @@ pub(crate) fn is_on() -> bool {
 
 /// Runs claude with these arguments in `folder`, hidden, and gives back everything it printed.
 fn claude(args: &[&str], folder: &Path) -> String {
-    let local = home().join(".local").join("bin").join("claude.exe");
+    let local = crate::os::claude();
     let run = |program: &Path| {
         Command::new(program).args(args).current_dir(folder).stdin(Stdio::null()).output()
     };

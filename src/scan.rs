@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use serde_json::json;
 
 use crate::App;
-use crate::commands::{data_dir, tar};
+use crate::commands::{NO_ZIP, ZIP_PROGRAMS, data_dir, tar};
 use crate::ui::{ACCENT, BLUE, ERROR};
 
 const MAX_ZIP: u64 = 25 * 1024 * 1024; // GitHub's own limit for a zip in an issue
@@ -85,6 +85,18 @@ const BLOCKED: &[(&str, &str)] = &[
     ("disableantispyware", "turns off Windows Defender"),
     ("currentversion\\run", "starts itself with Windows"),
     ("start menu\\programs\\startup", "starts itself with Windows"),
+    ("crontab ", "starts itself later (cron)"),
+    ("\\launchagents", "starts itself with your Mac"),
+    ("\\launchdaemons", "starts itself with your Mac"),
+    (".config\\autostart", "starts itself with Linux"),
+    ("systemctl enable", "starts itself with Linux"),
+    (">> ~\\.bashrc", "changes what every terminal starts with"),
+    (">> ~\\.zshrc", "changes what every terminal starts with"),
+    ("\\dev\\tcp\\", "lets someone else control your computer"),
+    ("find-generic-password", "reads your saved passwords"),
+    ("rm -rf ~", "deletes your files"),
+    ("rm -rf $home", "deletes your files"),
+    ("mkfs", "erases your disk"),
     ("schtasks", "starts itself later (scheduled task)"),
     ("register-scheduledtask", "starts itself later (scheduled task)"),
     ("new-service", "installs a Windows service"),
@@ -139,6 +151,8 @@ const CAREFUL: &[(&str, &str)] = &[
     ("invoke-restmethod", "uses the internet"),
     ("net.webclient", "uses the internet"),
     ("curl", "uses the internet"),
+    ("| sh ", "runs text as a command"),
+    ("| bash", "runs text as a command"),
     ("process::command", "starts other programs"),
     ("command::new", "starts other programs"),
     ("subprocess", "starts other programs"),
@@ -206,8 +220,9 @@ fn good_path(path: &str) -> bool {
 }
 
 /// Reads tar's list of a zip ("-rw-r--r--  0 0  0  12 Dec 22 10:00 name") before anything is unpacked.
-fn check_list(list: &str, names: &str) -> Result<(), String> {
-    let bytes: u64 = list.lines().filter_map(|line| line.split_whitespace().nth(4)?.parse::<u64>().ok()).sum();
+/// `size` is the column with a file's size.
+fn check_list(list: &str, names: &str, size: usize) -> Result<(), String> {
+    let bytes: u64 = list.lines().filter_map(|line| line.split_whitespace().nth(size)?.parse::<u64>().ok()).sum();
     if names.lines().count() > MAX_FILES {
         return Err(format!("it has more than {MAX_FILES} files"));
     }
@@ -223,6 +238,14 @@ fn check_list(list: &str, names: &str) -> Result<(), String> {
     }
 }
 
+fn check_tar_list(zip: &Path) -> Result<(), String> {
+    let list = |how: &str| {
+        let out = tar().arg(how).arg(zip).output().map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).to_string()) } else { Err("the zip is broken".to_string()) }
+    };
+    check_list(&list("-tvf")?, &list("-tf")?, 4)
+}
+
 /// Unpacks a zip into a folder of its own and checks everything in it. Nothing in it is run.
 pub(crate) fn unpack(zip: &Path) -> Result<Unpacked, String> {
     let size = std::fs::metadata(zip).map_err(|_| "that file isn't there".to_string())?.len();
@@ -232,11 +255,22 @@ pub(crate) fn unpack(zip: &Path) -> Result<Unpacked, String> {
     if !std::fs::read(zip).is_ok_and(|bytes| bytes.starts_with(b"PK")) {
         return Err("it isn't a zip file".into());
     }
-    let list = |how: &str| {
-        let out = tar().arg(how).arg(zip).output().map_err(|e| e.to_string())?;
-        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).to_string()) } else { Err("the zip is broken".to_string()) }
-    };
-    check_list(&list("-tvf")?, &list("-tf")?)?;
+    if ZIP_PROGRAMS {
+        let unzip = |how: &str| {
+            let out = Command::new("unzip").arg(how).arg(zip).stdin(Stdio::null()).output().map_err(|_| NO_ZIP.to_string())?;
+            if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).to_string()) } else { Err("the zip is broken".to_string()) }
+        };
+        // Two lines about the zip itself come first, and one with the total last.
+        let (list, names) = (unzip("-Zs")?, unzip("-Z1")?);
+        let lines: Vec<&str> = list.lines().skip(2).collect();
+        let files = &lines[..lines.len().saturating_sub(1)];
+        if files.len() != names.lines().count() {
+            return Err("the zip is broken".into());
+        }
+        check_list(&files.join("\n"), &names, 3)?;
+    } else {
+        check_tar_list(zip)?;
+    }
 
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -244,9 +278,14 @@ pub(crate) fn unpack(zip: &Path) -> Result<Unpacked, String> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut unpacked = Unpacked { dir: dir.clone(), report: Report::default() };
-    let done = tar().arg("-xf").arg(zip).arg("-C").arg(&dir).output().map_err(|e| e.to_string())?;
+    let done = if ZIP_PROGRAMS {
+        Command::new("unzip").arg("-q").arg(zip).arg("-d").arg(&dir).stdin(Stdio::null()).output()
+    } else {
+        tar().arg("-xf").arg(zip).arg("-C").arg(&dir).output()
+    };
+    let done = done.map_err(|e| e.to_string())?;
     if !done.status.success() {
-        return Err("the zip is broken, or Windows Defender stopped it".into());
+        return Err(if crate::os::WINDOWS { "the zip is broken, or Windows Defender stopped it" } else { "the zip is broken" }.into());
     }
     check_folder(&dir, &dir, &mut unpacked.report)?;
     match defender(zip) {
@@ -330,9 +369,15 @@ fn defender(zip: &Path) -> Option<bool> {
 
 /// The file's fingerprint (SHA-256): it changes when anything in the file changes.
 pub(crate) fn sha256(file: &Path) -> Option<String> {
-    let out = Command::new("certutil").arg("-hashfile").arg(file).arg("SHA256").stdin(Stdio::null()).output().ok()?;
+    let out = if crate::os::WINDOWS {
+        Command::new("certutil").arg("-hashfile").arg(file).arg("SHA256").stdin(Stdio::null()).output().ok()?
+    } else {
+        // "hash  file": reading the file as input, its name isn't in there.
+        let program: &[&str] = if crate::os::MAC { &["shasum", "-a", "256"] } else { &["sha256sum"] };
+        Command::new(program[0]).args(&program[1..]).stdin(std::fs::File::open(file).ok()?).output().ok()?
+    };
     let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    text.lines().map(|line| line.trim().replace(' ', "")).find(|line| line.len() == 64 && line.chars().all(|c| c.is_ascii_hexdigit()))
+    text.lines().map(|line| line.trim_end_matches('-').replace(' ', "").trim().to_string()).find(|line| line.len() == 64 && line.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// velora --scan FILE KIND: the same scan for the check on GitHub, with the result as JSON.
@@ -361,7 +406,9 @@ impl App {
                 if report.found.len() > 20 {
                     self.say(&format!("  and {} more", report.found.len() - 20), BLUE);
                 }
-                self.say(if report.defender { "Windows Defender found nothing." } else { "Windows Defender couldn't check it." }, ACCENT);
+                if crate::os::WINDOWS {
+                    self.say(if report.defender { "Windows Defender found nothing." } else { "Windows Defender couldn't check it." }, ACCENT);
+                }
                 self.say("A scan can miss things: only run code from people you trust.", ACCENT);
             }
             Err(why) => self.say(&format!("x I can't scan this zip: {why}."), ERROR),
@@ -399,12 +446,15 @@ mod tests {
 
     #[test]
     fn stops_zips_that_leave_their_folder() {
+        // unzip's list has the size one place earlier.
+        assert!(check_list("-rw-rw-rw-  2.0 unx  3 bX defN 26-Dec-22 20:21 a/x y.txt", "a/x y.txt", 3).is_ok());
+        assert!(check_list("-rw-rw-rw-  2.0 unx  999999999 bX defN 26-Dec-22 20:21 a", "a", 3).is_err());
         for bad in ["../x.txt", "/x.txt", "C:/x.txt", "a/../../b", "a\\..\\b", "a&calc.txt", "nul.txt", "a//b", "x."] {
             assert!(!good_path(bad), "{bad}");
         }
         assert!(good_path("hello/src/main.rs") && good_path("hello/") && good_path("hello/.gitignore"));
-        assert!(check_list("lrwxr-xr-x 0 0 0 0 Dec 22 10:00 a -> b", "a").is_err());
-        assert!(check_list("-rw-r--r-- 0 0 0 999999999 Dec 22 10:00 a", "a").is_err());
+        assert!(check_list("lrwxr-xr-x 0 0 0 0 Dec 22 10:00 a -> b", "a", 4).is_err());
+        assert!(check_list("-rw-r--r-- 0 0 0 999999999 Dec 22 10:00 a", "a", 4).is_err());
     }
 
     #[test]

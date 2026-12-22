@@ -1,4 +1,4 @@
-// Runs one PowerShell command in the background, so the screen keeps updating
+// Runs one command (PowerShell on Windows, sh elsewhere) in the background, so the screen keeps updating
 // (and keys keep working) while the command is busy.
 //
 // How: the program's output goes into pipes. Two helper threads read those pipes
@@ -34,19 +34,18 @@ struct Piece {
     stderr: bool,
 }
 
-/// Starts `cmd` in PowerShell without waiting for it to finish.
+/// Starts `cmd` in the shell without waiting for it to finish.
 // shortcut: pipes, not a pseudo-terminal, so programs don't see a real terminal (no colours);
 // use portable-pty if that matters.
 pub(crate) fn start(cmd: &str) -> io::Result<Running> {
-    let mut powershell = Command::new("powershell");
-    powershell.args(["-NoProfile", "-Command", cmd]);
-    let mut running = spawn(powershell)?;
+    let mut running = spawn(crate::os::shell(cmd))?;
     running.prompts = true;
     Ok(running)
 }
 
 /// Starts any program (already given its arguments) the same way: piped, in the background.
 pub(crate) fn spawn(mut command: Command) -> io::Result<Running> {
+    crate::os::own_session(&mut command);
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -190,13 +189,8 @@ impl Running {
 
     /// Stops the program (Ctrl+C).
     pub(crate) fn stop(&mut self) {
-        // child.kill() would only end PowerShell; taskkill /T also ends what it started (cargo, your program).
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &self.child.id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // child.kill() would only end the shell; this also ends what it started (cargo, your program).
+        crate::os::stop_all(self.child.id());
     }
 }
 
@@ -217,6 +211,12 @@ impl Problems {
     /// "is not recognized" error is replaced by one friendly line when the program ends (see main.rs).
     pub(crate) fn add(&mut self, line: &str) -> bool {
         let line = line.trim_start();
+        // sh says it in one line: "sh: 1: cargos: not found" or "sh: cargos: command not found".
+        if let Some(said) = line.strip_prefix("sh: ").filter(|_| !crate::os::WINDOWS).and_then(|said| said.strip_suffix("not found")) {
+            let word = said.trim_end_matches("command ").trim_end_matches(": ").rsplit(": ").next().unwrap_or("");
+            self.unknown.get_or_insert(word.to_string());
+            return false;
+        }
         // "cargos : The term 'cargos' is not recognized as the name of a cmdlet, ..."
         if line.contains("is not recognized as the name of a") {
             let word = line.split('\'').nth(1).unwrap_or("");
@@ -239,7 +239,7 @@ impl Problems {
         // Python: `File "main.py", line 4` lines, and then the error itself, like "ValueError: bad number".
         if let Some((_, place)) = crate::python::place_in(line) {
             // Your own files without the long way to them: main.py:4.
-            let here = std::env::current_dir().map(|dir| format!("{}\\", dir.display())).unwrap_or_default();
+            let here = std::env::current_dir().map(|dir| format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR)).unwrap_or_default();
             self.python = place.replacen(&here, "", 1);
         } else if !self.python.is_empty() && let Some(name) = crate::python::error_name(line) {
             self.errors += 1;
@@ -284,6 +284,28 @@ impl Problems {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::os::WINDOWS;
+
+    #[test]
+    fn a_word_nobody_knows_and_stopping_everything() {
+        if !WINDOWS {
+            for said in ["sh: 1: cargos: not found", "sh: cargos: command not found", "sh: line 1: cargos: command not found"] {
+                let mut problems = Problems::default();
+                assert!(!problems.add(said));
+                assert_eq!(problems.unknown.as_deref(), Some("cargos"));
+            }
+        }
+        // The shell starts another program, which holds the output open: stop has to end that one too.
+        let mut running = start(if WINDOWS { "'go'; ping -n 60 127.0.0.1" } else { "echo go; sleep 60; echo no" }).unwrap();
+        let (mut out, started) = (Vec::new(), Instant::now());
+        while out.is_empty() && started.elapsed() < Duration::from_secs(20) {
+            running.poll(&mut out);
+            thread::sleep(Duration::from_millis(20));
+        }
+        running.stop();
+        let (lines, code) = finish(&mut running);
+        assert!(code != 0 && !lines.contains(&"no".to_string()), "{lines:?} {code}");
+    }
 
     #[test]
     fn counts_problems_and_finds_the_first_error() {
@@ -316,7 +338,7 @@ mod tests {
 
     #[test]
     fn shows_a_question_before_you_answer_it() {
-        let mut running = start("[Console]::Write('Your name? '); $name = [Console]::In.ReadLine(); \"hi $name\"").unwrap();
+        let mut running = start(if WINDOWS { "[Console]::Write('Your name? '); $name = [Console]::In.ReadLine(); \"hi $name\"" } else { "printf 'Your name? '; read name; echo \"hi $name\"" }).unwrap();
         let (mut out, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(20));
         while out.is_empty() && Instant::now() < deadline {
             running.poll(&mut out);
@@ -370,7 +392,7 @@ mod tests {
 
     #[test]
     fn runs_and_reads_input() {
-        let mut running = start("$name = [Console]::In.ReadLine(); \"hi $name\"; exit 3").unwrap();
+        let mut running = start(if WINDOWS { "$name = [Console]::In.ReadLine(); \"hi $name\"; exit 3" } else { "read name; echo \"hi $name\"; exit 3" }).unwrap();
         running.send_line("Ferris");
         let (lines, code) = finish(&mut running);
         assert_eq!(lines, ["hi Ferris"]);

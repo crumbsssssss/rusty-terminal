@@ -10,6 +10,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::{App, Mode};
 use crate::ask::{Ai, Pick, any_ai};
+use crate::os::WINDOWS;
 use crate::question::Card;
 
 // The colours, picked from Claude Code's screen. Change them here to restyle the whole app.
@@ -157,6 +158,20 @@ pub(crate) fn paint(theme: &str, frame: &mut Frame) {
         for cell in frame.buffer_mut().content.iter_mut() {
             cell.fg = themed(theme, cell.fg, false);
             cell.bg = themed(theme, cell.bg, true);
+        }
+    }
+    fit_colours(frame);
+}
+
+/// For a terminal with only 256 colours: each colour becomes the nearest one it has.
+pub(crate) fn fit_colours(frame: &mut Frame) {
+    if crate::os::few_colours() {
+        for cell in frame.buffer_mut().content.iter_mut() {
+            for color in [&mut cell.fg, &mut cell.bg] {
+                if let Color::Rgb(r, g, b) = *color {
+                    *color = Color::Indexed(crate::os::nearest_colour([r, g, b]));
+                }
+            }
         }
     }
 }
@@ -424,7 +439,7 @@ fn places_in(text: &str) -> Vec<(String, Click)> {
     if let Some(place) = error_place(text) {
         return vec![file(&place)];
     }
-    let full = |path: &str| path.get(1..3).is_some_and(|rest| rest == ":\\" || rest == ":/") && path.as_bytes()[0].is_ascii_alphabetic();
+    let full = |path: &str| full_unix(path) || path.get(1..3).is_some_and(|rest| rest == ":\\" || rest == ":/") && path.as_bytes()[0].is_ascii_alphabetic();
     // A line that is just a path, which can have spaces (open_place finds out where it ends).
     let line = text.trim();
     let line = line.strip_prefix("Directory: ").unwrap_or(line);
@@ -456,11 +471,32 @@ fn places_in(text: &str) -> Vec<(String, Click)> {
     found
 }
 
+/// The column of a list with only names.
+const PLAIN: usize = usize::MAX - 1;
+
 /// In the list ls shows, every line is a file or folder. `folder` is the listed one, `column` where the names start.
 fn listed_name<'a>(text: &'a str, (folder, column): &(String, usize)) -> Option<(&'a str, Click)> {
+    if *column == PLAIN {
+        return Some((text, Click::File(if folder == "." { text.to_string() } else { format!("{}/{text}", folder.trim_end_matches('/')) }))).filter(|_| !text.trim().is_empty());
+    }
     let mode = text.split(' ').next().filter(|mode| mode.len() >= 5 && mode.chars().all(|c| "darhsl-".contains(c)))?;
     let name = text.get(*column..).filter(|name| !mode.is_empty() && !name.trim().is_empty())?;
     Some((name, Click::File(format!("{}\\{}", folder.trim_end_matches('\\'), name.trim()))))
+}
+
+/// A full path on Linux or macOS: /home/you/hello. (Two / at least: /rust is a command.)
+fn full_unix(path: &str) -> bool {
+    !WINDOWS && path.starts_with('/') && !path.starts_with("//") && path[1..].contains('/')
+}
+
+/// The folder a typed `ls` or `ls FOLDER` shows on Linux and macOS, where each line is just a name.
+fn plain_ls(line: &str) -> Option<String> {
+    let folder = line.trim_start_matches("> ").trim().strip_prefix("ls").filter(|_| !WINDOWS)?;
+    match folder.strip_prefix(' ') {
+        None if folder.is_empty() => Some(".".into()),
+        Some(folder) if !folder.contains([' ', '*', '-', '$', '|', '>', ';']) => Some(folder.to_string()),
+        _ => None,
+    }
 }
 
 fn looks_like_path(word: &str) -> bool {
@@ -484,7 +520,7 @@ fn looks_like_path(word: &str) -> bool {
         // A folder: only full ones, like C:\\Users\\you\\hello or ~\\rust-practice.
         _ => {
             let b = path.as_bytes();
-            (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || path.starts_with("~\\") || path.starts_with("~/")
+            (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || path.starts_with("~\\") || path.starts_with("~/") || full_unix(path)
                 || (path.ends_with(['\\', '/']) && b[0].is_ascii_alphanumeric()) // src/
         }
     }
@@ -616,7 +652,7 @@ impl App {
                 }
                 first_output = true;
                 in_code = false;
-                listing = None;
+                listing = plain_ls(text).map(|folder| (folder, PLAIN));
             } else if *color == ANSWER {
                 // Claude's answer, like Claude Code: "● " before the first line, the rest indented.
                 if text.trim_start().starts_with("```") {
@@ -1088,6 +1124,15 @@ mod tests {
         assert_eq!(first_file("Look in src/ first"), Some("src/".into()));
         assert_eq!(first_file("\\\\evil\\share\\a.txt"), None);
         assert_eq!(places_in("a.rs, https://a.dev and b.rs").into_iter().map(|(shown, _)| shown).collect::<Vec<_>>(), ["a.rs", "https://a.dev", "b.rs"]);
+        if !WINDOWS {
+            assert_eq!(first_file("/home/some one/hello2"), Some("/home/some one/hello2".into()));
+            assert_eq!(first_file("   Compiling hello v0.1.0 (/Users/some one/hello)"), Some("/Users/some one/hello".into()));
+            assert_eq!(first_file("Type /rust or /velora to go back"), None);
+            assert_eq!(plain_ls("> ls"), Some(".".into()));
+            assert_eq!(plain_ls("> ls src"), Some("src".into()));
+            assert_eq!(plain_ls("> ls -la"), None);
+            assert_eq!(listed_name("my notes.txt", &("src/".into(), PLAIN)), Some(("my notes.txt", Click::File("src/my notes.txt".into()))));
+        }
         let ls = ("C:\\x".to_string(), 50);
         assert_eq!(listed_name("d-----        12/22/2026   7:12 PM                src", &ls), Some(("src", Click::File("C:\\x\\src".into()))));
         assert_eq!(listed_name("-a----        12/22/2026   7:12 PM           1234 my notes.txt", &ls).unwrap().0, "my notes.txt");

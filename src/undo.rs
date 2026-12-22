@@ -52,9 +52,10 @@ struct Folder {
     left_alone: BTreeSet<String>, // too big, or could not be read: never touched
 }
 
-/// Windows ignores case in paths.
+/// Windows and macOS ignore case in paths. On Linux, Main.rs and main.rs are two files.
 fn key(path: &Path) -> String {
-    std::path::absolute(path).unwrap_or(path.into()).to_string_lossy().to_lowercase()
+    let path = std::path::absolute(path).unwrap_or(path.into()).to_string_lossy().to_string();
+    if crate::os::WINDOWS || crate::os::MAC { path.to_lowercase() } else { path }
 }
 
 fn read(path: &Path) -> io::Result<Content> {

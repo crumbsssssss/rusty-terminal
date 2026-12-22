@@ -10,7 +10,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Color;
 
 use crate::{App, Mode};
-use crate::commands::{NOTES, claude_dir, data_dir, home};
+use crate::commands::{NOTES, claude_dir, data_dir};
 use crate::ui::{ACCENT, ANSWER};
 
 /// The Claude models ask can use: (name shown, id for --model).
@@ -595,7 +595,7 @@ impl App {
             crate::runner::spawn(claude)
         };
         // The prompt goes through stdin: as an argument, Windows would mangle its quotes.
-        let local = home().join(".local").join("bin").join("claude.exe");
+        let local = crate::os::claude();
         match start("claude".as_ref()).or_else(|e| if local.exists() { start(&local) } else { Err(e) }) {
             Ok(mut running) => {
                 // Say hello (so Claude asks before changes), then the question, as JSON lines.

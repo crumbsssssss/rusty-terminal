@@ -82,7 +82,8 @@ fn own() -> Option<Vec<u8>> {
     own.get_or_insert_with(|| if cfg!(test) { None } else { fs::read(own_path()).ok().filter(|p| p.len() == PICTURE * PICTURE * 4) }).clone()
 }
 
-/// "logo FILE": uses a picture (png, jpg, bmp, gif or ico) as the logo. PowerShell opens and shrinks it.
+/// "logo FILE": uses a picture (png, jpg, bmp, gif or ico) as the logo. PowerShell opens and shrinks it
+/// (ImageMagick on Linux and macOS).
 pub(crate) fn use_picture(file: &Path) -> Result<(), String> {
     const SCRIPT: &str = "$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -97,16 +98,20 @@ $bytes = New-Object byte[] ($n * $n * 4)
 [IO.File]::WriteAllBytes($env:VELORA_TO, $bytes)";
     let made = own_path().with_extension("new"); // the old logo stays if this goes wrong
     fs::create_dir_all(crate::commands::data_dir()).map_err(|e| e.to_string())?;
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-Command", SCRIPT])
-        .env("VELORA_FROM", file)
-        .env("VELORA_TO", &made)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
+    let mut shrink = crate::os::shell(SCRIPT);
+    shrink.env("VELORA_FROM", file).env("VELORA_TO", &made);
+    if !crate::os::WINDOWS {
+        let program = crate::os::find("magick").or_else(|| crate::os::find("convert"));
+        let install = if crate::os::MAC { "brew install imagemagick" } else { "e.g. sudo apt install imagemagick" };
+        shrink = Command::new(program.ok_or(format!("Velora needs ImageMagick to read pictures. Install it first: {install}"))?);
+        // [0]: only the first picture of a gif.
+        shrink.arg(format!("{}[0]", file.display())).args(["-background", "none", "-resize", "256x256", "-gravity", "center", "-extent", "256x256", "-depth", "8"]);
+        shrink.arg(format!("bgra:{}", made.display()));
+    }
+    let out = shrink.stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if !out.status.success() || fs::metadata(&made).map_or(0, |f| f.len()) != (PICTURE * PICTURE * 4) as u64 {
         let _ = fs::remove_file(&made);
-        return Err("Windows can't open it as a picture. Use a png, jpg, bmp, gif or ico file.".into());
+        return Err("It can't be opened as a picture. Use a png, jpg, bmp, gif or ico file.".into());
     }
     fs::rename(&made, own_path()).map_err(|e| e.to_string())?;
     *OWN.lock().unwrap_or_else(|e| e.into_inner()) = None; // read the new one next time
@@ -184,6 +189,59 @@ fn draw(theme: &str, size: usize, on_mark: impl Fn(f32, f32) -> bool) -> Vec<[u8
             let [r, g, b] = mix(tile, mark, marked as f32 / inside.max(1) as f32);
             out.push([r, g, b, (inside * 255 / (SAMPLES * SAMPLES)) as u8]);
         }
+    }
+    out
+}
+
+/// The logo for this terminal: a real picture where it can show one, else made of blocks, `columns` wide.
+pub(crate) fn picture(pixels: &[[u8; 4]], size: usize, columns: u16) -> String {
+    if crate::os::shows_pictures() { sixel(pixels, size, 0) } else { blocks(pixels, size, columns as usize) }
+}
+
+/// A picture of letters: 3 rows of ▀▌▚ and friends. Each letter is 2 x 2 dots in two colours.
+fn blocks(pixels: &[[u8; 4]], size: usize, columns: usize) -> String {
+    const ROWS: usize = 3;
+    const SHAPES: [&str; 16] = [" ", "▘", "▝", "▀", "▖", "▌", "▞", "▛", "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█"];
+    // The average colour of one dot; None where the picture is see-through.
+    let dot = |x: usize, y: usize| {
+        let part = |i: usize, parts: usize| i * size / parts..((i + 1) * size / parts).max(i * size / parts + 1).min(size);
+        let (mut sum, mut solid, mut count) = ([0u32; 3], 0u32, 0u32);
+        for py in part(y, 2 * ROWS) {
+            for px in part(x, 2 * columns) {
+                let [r, g, b, alpha] = pixels[py * size + px].map(u32::from);
+                [r, g, b].iter().zip(&mut sum).for_each(|(c, sum)| *sum += c * alpha);
+                solid += alpha;
+                count += 255;
+            }
+        }
+        (solid * 2 > count).then(|| sum.map(|c| (c / solid) as u8))
+    };
+    let bright = |c: [u8; 3]| c.iter().map(|&c| u32::from(c)).sum::<u32>();
+    let mean = |dots: &[[u8; 3]]| [0, 1, 2].map(|i| (dots.iter().map(|c| u32::from(c[i])).sum::<u32>() / dots.len().max(1) as u32) as u8);
+    let colour = |layer: u8, c: [u8; 3]| {
+        if crate::os::few_colours() { format!("\x1b[{layer};5;{}m", crate::os::nearest_colour(c)) } else { format!("\x1b[{layer};2;{};{};{}m", c[0], c[1], c[2]) }
+    };
+    let mut out = String::new();
+    for row in 0..ROWS {
+        for column in 0..columns {
+            let dots = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| dot(2 * column + x, 2 * row + y));
+            let seen: Vec<[u8; 3]> = dots.into_iter().flatten().collect();
+            let (low, high) = (seen.iter().map(|c| bright(*c)).min().unwrap_or(0), seen.iter().map(|c| bright(*c)).max().unwrap_or(0));
+            // A see-through dot, or one colour: that colour in front. Else the bright dots in front of the dark ones.
+            let two = seen.len() == 4 && high - low > 90;
+            let front = dots.map(|c| c.is_some_and(|c| !two || bright(c) * 2 > low + high));
+            let pick = |wanted: bool| mean(&dots.iter().zip(front).filter(|(_, front)| *front == wanted).filter_map(|(c, _)| *c).collect::<Vec<_>>());
+            let shape = front.iter().enumerate().map(|(i, on)| usize::from(*on) << i).sum::<usize>();
+            out += "\x1b[0m";
+            if shape > 0 {
+                out += &colour(38, pick(true));
+            }
+            if two {
+                out += &colour(48, pick(false));
+            }
+            out += SHAPES[shape];
+        }
+        out += &format!("\x1b[0m\x1b[{columns}D\x1b[1B"); // back to the left, one row down
     }
     out
 }
@@ -298,6 +356,7 @@ fn bitmap(pixels: &[[u8; 4]], n: usize) -> Vec<u8> {
 
 /// Windows Terminal only looks at the profile (and so the tab's icon) again when its own settings file
 /// is saved. This gives that file a new date, so the tab changes right away. What's in it stays the same.
+#[cfg(windows)]
 fn reload_terminal(local: &Path) {
     let settings = local.join("Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState/settings.json");
     if let Ok(file) = fs::File::options().write(true).open(settings) {
@@ -315,6 +374,59 @@ pub(crate) fn update_icons(theme: &str, wait: bool) -> std::path::PathBuf {
     if fs::create_dir_all(dir.join("icons")).is_err() || fs::write(&icon, &data).is_err() {
         return icon;
     }
+    #[cfg(windows)]
+    windows_icons(&icon, wait);
+    #[cfg(not(windows))]
+    launcher(theme, wait);
+    icon
+}
+
+/// Linux: Velora in the apps menu, with its logo. macOS: a file on the Desktop that opens Velora in Terminal
+/// (made by the setup page only, so it stays gone when you delete it).
+#[cfg(not(windows))]
+fn launcher(theme: &str, setup: bool) {
+    let exe = crate::setup::exe().display().to_string();
+    if crate::os::MAC {
+        let file = crate::setup::launcher();
+        if setup && fs::write(&file, format!("#!/bin/sh\nexec {}\n", crate::os::quoted(&exe))).is_ok() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(file, fs::Permissions::from_mode(0o755));
+        }
+        return;
+    }
+    let icon = crate::commands::data_dir().join("icons").join("velora.svg");
+    let _ = fs::write(&icon, svg(&pixels(theme, 128), 128));
+    let file = crate::setup::launcher();
+    let _ = file.parent().map(fs::create_dir_all);
+    // Inside "", these four need a \ in front, and a % is written twice.
+    let exec: String = exe.chars().flat_map(|c| [Some('\\').filter(|_| "\"`$\\".contains(c)), Some('%').filter(|_| c == '%'), Some(c)]).flatten().collect();
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Velora Terminal\nComment=A terminal made for learning Rust\nExec=\"{exec}\"\nIcon={}\nTerminal=true\nCategories=Development;\n",
+        icon.display()
+    );
+    let _ = fs::write(file, entry);
+}
+
+/// The logo as an .svg file, which Linux menus show: a small rectangle for each run of pixels of one colour.
+#[cfg(not(windows))]
+fn svg(pixels: &[[u8; 4]], size: usize) -> String {
+    let mut out = format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {size} {size}' shape-rendering='crispEdges'>");
+    for (y, row) in pixels.chunks(size).enumerate() {
+        let mut x = 0;
+        for run in row.chunk_by(|a, b| a == b) {
+            let [r, g, b, alpha] = run[0];
+            if alpha > 0 {
+                out += &format!("<rect x='{x}' y='{y}' width='{}' height='1' fill='#{r:02x}{g:02x}{b:02x}' fill-opacity='{:.2}'/>", run.len(), alpha as f32 / 255.0);
+            }
+            x += run.len();
+        }
+    }
+    out + "</svg>"
+}
+
+/// The Windows part of update_icons: the Terminal profile, the shortcuts and the Installed apps icon.
+#[cfg(windows)]
+fn windows_icons(icon: &Path, wait: bool) {
     crate::setup::set_display_icon(&icon.display().to_string());
     let home = crate::commands::home();
     let profile = serde_json::json!({ "profiles": [{
@@ -366,7 +478,6 @@ foreach ($p in @(([Environment]::GetFolderPath('Desktop') + '\\Velora Terminal.l
     } else {
         let _ = powershell.spawn();
     }
-    icon
 }
 
 #[cfg(test)]
@@ -377,6 +488,8 @@ mod tests {
     fn makes_a_sixel_and_an_icon() {
         let six = sixel(&pixels("default", 40), 40, 10);
         assert!(six.starts_with("\x1bP0;1;0q\"1;1;40;50") && six.ends_with("\x1b\\"));
+        let made = blocks(&pixels("default", 60), 60, 6);
+        assert_eq!(made.chars().filter(|c| " ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█".contains(*c)).count(), 18, "{made:?}");
         let ico = ico("dark");
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 5, 0]);
         assert_eq!(colours("dark").2, [28, 28, 28]); // a white tile gets a dark mark

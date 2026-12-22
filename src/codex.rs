@@ -63,8 +63,7 @@ pub(crate) fn efforts(id: &str) -> Vec<(String, String)> {
 /// Where codex is: on the PATH, or in one of the places its installers use.
 pub(crate) fn program() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
-    let on_path = std::env::var_os("PATH")
-        .and_then(|path| std::env::split_paths(&path).flat_map(|dir| ["codex.exe", "codex.cmd"].map(|name| dir.join(name))).find(|file| file.is_file()));
+    let on_path = crate::os::find("codex");
     let installed = Some(local.join(r"Programs\OpenAI\Codex\bin\codex.exe")).filter(|file| file.is_file());
     // The Codex app keeps each version in its own folder; take the newest.
     let from_app = || {

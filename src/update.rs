@@ -1,6 +1,6 @@
 //! Updates: Velora asks GitHub for the newest release, says when there is one, and `update` shows a
 //! page where you pick Update now or Not now. Updating downloads the new Velora with a percent bar,
-//! swaps it in and starts it again. Downloads use curl, which comes with Windows.
+//! swaps it in and starts it again. Downloads use curl, which comes with Windows and macOS and is on almost every Linux.
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -14,6 +14,7 @@ use ratatui::style::{Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Gauge, Paragraph};
 
+use crate::os::{CURL, NOWHERE, WINDOWS};
 use crate::ui::{ACCENT, BLUE, ERROR, TEXT};
 
 /// Where new versions are published (GitHub Releases).
@@ -24,7 +25,7 @@ const DIM: Color = Color::Rgb(136, 136, 136);
 pub(crate) struct Release {
     pub(crate) version: String, // like "1.7.0"
     notes: Vec<String>,         // what's new, from the release's description
-    url: String,                // where the new .exe downloads from
+    url: String,                // where the new Velora downloads from
     size: u64,                  // its size in bytes, for the percent bar
     history: Vec<(String, Vec<String>)>, // the changelog: every version and what was new in it, newest first
 }
@@ -51,13 +52,20 @@ fn notes(body: &str) -> Vec<String> {
         .collect()
 }
 
+/// Is this the download for this computer? The setup .exe on Windows, else e.g. velora-linux-x86_64.tar.gz.
+fn is_ours(name: &str) -> bool {
+    // A Mac calls its own chip arm64, everyone else aarch64. The names are what `uname -m` says there.
+    let chip = if crate::os::MAC { std::env::consts::ARCH.replace("aarch64", "arm64") } else { std::env::consts::ARCH.into() };
+    if WINDOWS { name.ends_with(".exe") } else { name == format!("velora-{}-{chip}.tar.gz", crate::os::NAME.to_lowercase()) }
+}
+
 /// Reads GitHub's answer: the releases, newest first.
 fn parse(json: &str) -> Option<Release> {
     let json: serde_json::Value = serde_json::from_str(json).ok()?;
     let releases: Vec<&serde_json::Value> = json.as_array()?.iter().filter(|r| r["draft"] != true && r["prerelease"] != true).collect();
     let version = |release: &serde_json::Value| Some(release["tag_name"].as_str()?.trim_start_matches('v').to_string());
     let newest = releases.iter().max_by_key(|release| numbers(release["tag_name"].as_str().unwrap_or("")))?;
-    let asset = newest["assets"].as_array()?.iter().find(|asset| asset["name"].as_str().is_some_and(|name| name.ends_with(".exe")))?;
+    let asset = newest["assets"].as_array()?.iter().find(|asset| asset["name"].as_str().is_some_and(is_ours))?;
     Some(Release {
         version: version(newest)?,
         notes: notes(newest["body"].as_str().unwrap_or("")).into_iter().take(6).collect(),
@@ -69,7 +77,7 @@ fn parse(json: &str) -> Option<Release> {
 
 /// Asks GitHub for the newest release. Err says why it couldn't.
 pub(crate) fn latest() -> Result<Release, String> {
-    let out = Command::new("curl.exe")
+    let out = Command::new(CURL)
         .args(["-s", "-f", "-L", "--max-time", "10", "-H", "User-Agent: velora"])
         .arg(format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))
         .stdin(Stdio::null())
@@ -85,8 +93,8 @@ pub(crate) fn latest() -> Result<Release, String> {
 /// Which version is the newest, from where github.com/…/releases/latest sends you. GitHub's API (which `latest`
 /// asks) allows only 60 questions an hour, and this page isn't part of it: fine to ask every minute.
 fn newest_version() -> Option<String> {
-    let out = Command::new("curl.exe")
-        .args(["-s", "-I", "-o", "NUL", "-w", "%{redirect_url}", "--max-time", "10", "-H", "User-Agent: velora"])
+    let out = Command::new(CURL)
+        .args(["-s", "-I", "-o", NOWHERE, "-w", "%{redirect_url}", "--max-time", "10", "-H", "User-Agent: velora"])
         .arg(format!("https://github.com/{REPO}/releases/latest"))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -153,6 +161,14 @@ fn draw_logo(picture: &str) -> io::Result<()> {
     out.flush()
 }
 
+/// The logo as tall as three lines, and the columns it covers with a space after it.
+fn logo(theme: &str) -> (String, u16) {
+    let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
+    let size = 3 * height as usize;
+    let columns = size.div_ceil(width as usize) as u16 + 1;
+    (crate::logo::picture(&crate::logo::pixels(theme, size), size, columns - 1), columns)
+}
+
 fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
@@ -160,10 +176,7 @@ fn megabytes(bytes: u64) -> String {
 /// The update page. Returns true when Velora was updated (then it should close and start again).
 /// The caller has already left Velora's screen, and comes back to it afterwards.
 pub(crate) fn run(theme: &str, release: &Release, demo: bool) -> io::Result<bool> {
-    let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
-    let size = 3 * height as usize;
-    let columns = size.div_ceil(width as usize) as u16 + 1;
-    let picture = crate::logo::sixel(&crate::logo::pixels(theme, size), size, 0);
+    let (picture, columns) = logo(theme);
     let mut terminal = ratatui::init();
     let result = pages(&mut terminal, &picture, columns, release, demo);
     ratatui::restore();
@@ -229,6 +242,7 @@ fn show_changelog(terminal: &mut ratatui::DefaultTerminal, picture: &str, column
             frame.render_widget(text.clone().scroll((scroll, 0)), room.intersection(area));
             let hint = Rect { y: area.height.saturating_sub(1), height: 1, ..area };
             frame.render_widget(Line::from("  ↑↓ scroll   Esc back").fg(DIM), hint.intersection(area));
+            crate::ui::fit_colours(frame);
         })?;
         if !drawn {
             draw_logo(picture)?;
@@ -254,55 +268,111 @@ fn show_changelog(terminal: &mut ratatui::DefaultTerminal, picture: &str, column
     }
 }
 
-fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, release: &Release, demo: bool) -> io::Result<bool> {
-    // 1. Ask: Update now, See the changelog or Not now (Up/Down and Enter, a letter, or click).
-    let mut choice = 0;
+/// Shows a page with options until one is picked: ↑↓ and Enter, its letter, or a click. None: Esc.
+/// `page` gives the lines for the option that is marked now, and the line the first option is on.
+fn pick(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, title: &str, letters: &str, choice: &mut usize, page: impl Fn(usize) -> (Vec<Line<'static>>, usize)) -> io::Result<Option<usize>> {
+    let options = letters.len();
     let mut drawn = false;
     let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
     loop {
+        let (lines, first) = page(*choice);
         terminal.draw(|frame| {
-            header(frame, columns, "Velora Terminal update");
+            header(frame, columns, title);
             let area = frame.area();
-            frame.render_widget(Paragraph::new(choices(release, choice)), Rect { y: 4, height: area.height.saturating_sub(4), ..area });
+            frame.render_widget(Paragraph::new(lines), Rect { y: 4, height: area.height.saturating_sub(4), ..area });
+            crate::ui::fit_colours(frame);
         })?;
         if !drawn {
             draw_logo(picture)?;
             drawn = true;
         }
-        let options_row = 4 + 2 + if release.notes.is_empty() { 0 } else { release.notes.len() as u16 + 2 };
-        let mut picked = None;
         match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
-                KeyCode::Up => choice = (choice + OPTIONS.len() - 1) % OPTIONS.len(),
-                KeyCode::Down | KeyCode::Tab => choice = (choice + 1) % OPTIONS.len(),
-                KeyCode::Enter => picked = Some(choice),
-                KeyCode::Char('y' | 'Y') => picked = Some(0),
-                KeyCode::Char('c' | 'C') => picked = Some(1),
-                KeyCode::Esc | KeyCode::Char('n' | 'N') => picked = Some(2),
+                KeyCode::Up => *choice = (*choice + options - 1) % options,
+                KeyCode::Down | KeyCode::Tab => *choice = (*choice + 1) % options,
+                KeyCode::Enter => return Ok(Some(*choice)),
+                KeyCode::Esc => return Ok(None),
+                KeyCode::Char(c) => {
+                    if let Some(i) = letters.find(c.to_ascii_lowercase()) {
+                        return Ok(Some(i));
+                    }
+                }
                 _ => {}
             },
             Event::Mouse(mouse) if matches!(mouse.kind, event::MouseEventKind::Down(_)) => {
-                picked = mouse.row.checked_sub(options_row).map(usize::from).filter(|row| *row < OPTIONS.len());
+                if let Some(row) = (mouse.row as usize).checked_sub(4 + first).filter(|row| *row < options) {
+                    return Ok(Some(row));
+                }
             }
             Event::Resize(..) => drawn = false,
             _ => {}
         }
-        match picked {
+    }
+}
+
+/// The systems Velora is for: (name, its part of the README, what to do there).
+const SYSTEMS: [(&str, &str, &str); 3] = [
+    ("Windows", "windows", "Download Velora-Setup.exe and double-click it."),
+    ("Linux", "linux", "One line to paste in a terminal installs it."),
+    ("macOS", "macos", "One line to paste in Terminal installs it."),
+];
+
+/// The downloads page's text, and the line its first option is on.
+pub(crate) fn systems(choice: usize) -> (Vec<Line<'static>>, usize) {
+    let mut lines = vec![Line::from("  Got another computer, or a new system on this one? Pick it:").fg(TEXT), Line::from("")];
+    let first = lines.len();
+    for (i, (name, _, _)) in SYSTEMS.iter().enumerate() {
+        let here = if *name == crate::os::NAME { "  you are on this one" } else { "" };
+        lines.push(if i == choice {
+            Line::from(vec![Span::from("  › ").fg(BLUE).bold(), Span::from(*name).fg(BLUE).bold(), Span::from(here).fg(DIM)])
+        } else {
+            Line::from(vec![Span::from(format!("    {name}")).fg(TEXT), Span::from(here).fg(DIM)])
+        });
+    }
+    let (_, part, how) = SYSTEMS[choice];
+    lines.extend([
+        Line::from(""),
+        Line::from(format!("  {how}")).fg(TEXT),
+        Line::from(format!("  https://github.com/{REPO}#{part}")).fg(DIM),
+        Line::from(""),
+        Line::from("  ↑↓ pick   Enter or click opens its download page   Esc back").fg(DIM),
+    ]);
+    (lines, first)
+}
+
+/// The downloads page: opens the download of the system you pick in your browser. Gives its name, the link and if that worked.
+/// The caller has already left Velora's screen, and comes back to it afterwards.
+pub(crate) fn downloads(theme: &str) -> io::Result<Option<(&'static str, String, io::Result<()>)>> {
+    let (picture, columns) = logo(theme);
+    let mut terminal = ratatui::init();
+    let mut choice = SYSTEMS.iter().position(|(name, _, _)| *name == crate::os::NAME).unwrap_or(0);
+    let picked = pick(&mut terminal, &picture, columns, "Velora Terminal downloads", "wlm", &mut choice, systems);
+    let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+    ratatui::restore();
+    Ok(picked?.map(|i| {
+        let link = format!("https://github.com/{REPO}#{}", SYSTEMS[i].1);
+        let opened = crate::os::open_link(&link);
+        (SYSTEMS[i].0, link, opened)
+    }))
+}
+
+fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, release: &Release, demo: bool) -> io::Result<bool> {
+    // 1. Ask: Update now, See the changelog or Not now.
+    let mut choice = 0;
+    let options_row = 2 + if release.notes.is_empty() { 0 } else { release.notes.len() + 2 };
+    loop {
+        match pick(terminal, picture, columns, "Velora Terminal update", "ycn", &mut choice, |choice| (choices(release, choice), options_row))? {
             Some(0) => break,
-            Some(1) => {
-                show_changelog(terminal, picture, columns, release)?;
-                drawn = false;
-            }
-            Some(_) => return Ok(false),
-            None => {}
+            Some(1) => show_changelog(terminal, picture, columns, release)?,
+            _ => return Ok(false),
         }
     }
     let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
 
     // 2. Download it with a percent bar. curl writes the file; we watch it grow.
-    let download = std::env::temp_dir().join(format!("velora-{}.exe", release.version));
+    let download = std::env::temp_dir().join(format!("velora-{}{}", release.version, if WINDOWS { ".exe" } else { ".tar.gz" }));
     let _ = std::fs::remove_file(&download);
-    let mut curl = Command::new("curl.exe")
+    let mut curl = Command::new(CURL)
         .args(["-s", "-f", "-L", "-o"])
         .arg(&download)
         .arg(&release.url)
@@ -324,6 +394,7 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
             frame.render_widget(bar, Rect { x: 2, y: 6, width: area.width.saturating_sub(4).min(60), height: 1 });
             let detail = Line::from(format!("  {} of {}", megabytes(got), megabytes(release.size))).fg(DIM);
             frame.render_widget(Paragraph::new(vec![detail, Line::from(""), Line::from(format!("  {message}")).fg(color)]), Rect { y: 8, height: 3, ..area });
+            crate::ui::fit_colours(frame);
         })
         .map(|_| ()) // only whether drawing worked matters
     };
@@ -363,10 +434,22 @@ fn pages(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, r
     // 3. Swap it in. A running program can't be overwritten, but it can be renamed, so the old
     //    one steps aside (it is deleted next time) and the new one takes its name.
     let exe = std::env::current_exe()?;
+    // On Linux and macOS it comes packed (that keeps it a program): take it out, next to the old one.
+    let fresh = exe.with_file_name("velora.new");
+    if !WINDOWS {
+        let unpacked = Command::new("tar").arg("-xzOf").arg(&download).arg("velora").stdin(Stdio::null()).stdout(std::fs::File::create(&fresh)?).status();
+        if !unpacked.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_file(&fresh);
+            progress(terminal, got, "The download is broken. Velora wasn't changed. Type update to try again. (Enter)", ERROR)?;
+            wait_for_enter()?;
+            return Ok(false);
+        }
+        std::fs::set_permissions(&fresh, std::fs::metadata(&exe)?.permissions())?;
+    }
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let aside = exe.with_file_name(format!("velora.updated-{stamp}.exe"));
+    let aside = exe.with_file_name(format!("velora.updated-{stamp}{}", if WINDOWS { ".exe" } else { "" }));
     std::fs::rename(&exe, &aside)?;
-    if let Err(e) = std::fs::copy(&download, &exe) {
+    if let Err(e) = if WINDOWS { std::fs::copy(&download, &exe).map(|_| ()) } else { std::fs::rename(&fresh, &exe) } {
         let _ = std::fs::rename(&aside, &exe); // put the old one back
         progress(terminal, got, &format!("Couldn't install it: {e}. Velora wasn't changed. (Enter)"), ERROR)?;
         wait_for_enter()?;
@@ -427,12 +510,15 @@ mod tests {
             {"tag_name":"v2.1.0","draft":true,"assets":[]},
             {"tag_name":"v2.0.0","body":"- **Updates:** type `update`\r\n- A percent bar\n\nAlready have Velora? x","assets":[
                 {"name":"notes.txt","size":5,"browser_download_url":"https://x/notes.txt"},
-                {"name":"Velora-Setup.exe","size":1234,"browser_download_url":"https://x/Velora.exe"}]},
+                {"name":"OURS","size":1234,"browser_download_url":"https://x/Velora"}]},
             {"tag_name":"v1.7.0","body":"- Older","assets":[]}]"#;
-        let release = parse(json).unwrap();
+        let chip = if crate::os::MAC { std::env::consts::ARCH.replace("aarch64", "arm64") } else { std::env::consts::ARCH.into() };
+        let ours = if WINDOWS { "Velora-Setup.exe".to_string() } else { format!("velora-{}-{chip}.tar.gz", if crate::os::MAC { "macos" } else { "linux" }) };
+        assert_eq!(parse(&json.replace("OURS", if WINDOWS { "velora-linux-x86_64.tar.gz" } else { "Velora-Setup.exe" })), None); // another system's
+        let release = parse(&json.replace("OURS", &ours)).unwrap();
         assert_eq!(release.version, "2.0.0");
         assert_eq!(release.notes, ["Updates: type update", "A percent bar"]);
-        assert_eq!((release.url.as_str(), release.size), ("https://x/Velora.exe", 1234));
+        assert_eq!((release.url.as_str(), release.size), ("https://x/Velora", 1234));
         assert_eq!(release.history.iter().map(|(version, _)| version.as_str()).collect::<Vec<_>>(), ["2.0.0", "1.7.0"]);
         assert_eq!(parse(r#"[{"tag_name":"v1","assets":[]}]"#), None);
         assert_eq!(parse("[]"), None);

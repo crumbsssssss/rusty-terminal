@@ -2,7 +2,7 @@
 //! and adds Velora to Windows "Installed apps"; uninstalling it there opens `--uninstall`.
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -12,16 +12,17 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::commands::{data_dir, home};
+use crate::os::{MAC, WINDOWS};
 use crate::ui::{ACCENT, BLUE, ERROR, TEXT};
 
 const DIM: Color = Color::Rgb(136, 136, 136);
 const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Velora";
 
 /// Where Velora is installed: with cargo's programs if it was installed with cargo (how Crumbs
-/// builds it), otherwise in the user's Programs folder (from Velora-Setup.exe).
+/// builds it), otherwise in the user's Programs folder (from Velora-Setup.exe), or ~/.local/bin on Linux and macOS.
 pub(crate) fn exe() -> PathBuf {
-    let cargo = home().join(".cargo").join("bin").join("velora.exe");
-    if cargo.exists() { cargo } else { local_app_data().join("Programs").join("Velora Terminal").join("velora.exe") }
+    let cargo = home().join(".cargo").join("bin").join(if WINDOWS { "velora.exe" } else { "velora" });
+    if cargo.exists() { cargo } else if !WINDOWS { home().join(".local/bin/velora") } else { local_app_data().join("Programs").join("Velora Terminal").join("velora.exe") }
 }
 
 /// Is this program the installed copy? If not (say, a Setup.exe in Downloads), it should set up.
@@ -65,7 +66,7 @@ pub(crate) fn move_from_rusty() {
 /// Removes what the old name left behind, once Velora is installed. A program that is still
 /// open can't be removed; that is tried again the next time Velora starts.
 pub(crate) fn remove_rusty() {
-    if !exe().exists() {
+    if !WINDOWS || !exe().exists() {
         return;
     }
     for shortcut in desktop_shortcuts().into_iter().chain([start_menu_shortcut()]) {
@@ -98,11 +99,24 @@ fn copy_self() -> io::Result<PathBuf> {
         }
         if target.exists() {
             let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let _ = std::fs::rename(&target, target.with_file_name(format!("velora.old-{stamp}.exe")));
+            if WINDOWS {
+                let _ = std::fs::rename(&target, target.with_file_name(format!("velora.old-{stamp}.exe")));
+            } else {
+                let _ = std::fs::remove_file(&target); // fine here, even while it runs
+            }
         }
         std::fs::copy(std::env::current_exe()?, &target)?;
     }
     Ok(target)
+}
+
+/// What opens Velora without typing: an entry in Linux's apps menu, or a file on the Mac's Desktop.
+pub(crate) fn launcher() -> PathBuf {
+    if MAC {
+        return crate::commands::desktop().join("Velora Terminal.command");
+    }
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|dir| dir.is_absolute()).unwrap_or_else(|| home().join(".local/share"));
+    data.join("applications").join("velora-terminal.desktop")
 }
 
 fn local_app_data() -> PathBuf {
@@ -162,14 +176,14 @@ pub(crate) fn set_display_icon(icon: &str) {
 /// Makes everything quietly: the icon, shortcuts, Windows Terminal profile and Installed apps entry.
 pub(crate) fn install(theme: &str, wait: bool) -> bool {
     let icon = crate::logo::update_icons(theme, wait);
-    register(&icon.display().to_string())
+    !WINDOWS || register(&icon.display().to_string())
 }
 
 /// What was found on this computer: (found, name, details).
 fn found() -> Vec<(bool, &'static str, String)> {
     let rust = Command::new("rustc").arg("--version").output().ok().filter(|out| out.status.success());
     let packages = std::fs::read_dir(local_app_data().join("Packages")).into_iter().flatten().flatten();
-    let desktop_app = local_app_data().join(r"AnthropicClaude\claude.exe").exists()
+    let desktop_app = Path::new("/Applications/Claude.app").exists() || local_app_data().join(r"AnthropicClaude\claude.exe").exists()
         || packages.into_iter().any(|entry| entry.file_name().to_string_lossy().to_lowercase().contains("claude"));
     let mut found = vec![
         match rust {
@@ -218,10 +232,13 @@ pub(crate) fn page(theme: &str, title: &str, lines: &[Line<'static>], keys: &[Ke
     let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
     let size = 3 * height as usize;
     let columns = size.div_ceil(width as usize) as u16 + 1;
-    let picture = crate::logo::sixel(&crate::logo::pixels(theme, size), size, 0);
+    let picture = crate::logo::picture(&crate::logo::pixels(theme, size), size, columns - 1);
     let mut drawn = false;
     let key = loop {
-        terminal.draw(|frame| draw_page(frame, columns, title, lines))?;
+        terminal.draw(|frame| {
+            draw_page(frame, columns, title, lines);
+            crate::ui::fit_colours(frame);
+        })?;
         if !drawn {
             let mut out = io::stdout();
             ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::MoveTo(0, 0))?;
@@ -264,18 +281,32 @@ pub(crate) fn setup() -> io::Result<bool> {
             Err(e) => check(false, "Program", &format!("could not be copied: {e}")),
         },
         check(projects.exists(), "Projects", &format!("your Rust projects go in {}", projects.display())),
+    ];
+    if WINDOWS {
+        lines.extend([
         check(true, "Icon", "in your theme's colours (it changes when you change the theme)"),
         check(desktop, "Desktop", "shortcut \"Velora Terminal\" with its logo"),
         check(start_menu_shortcut().exists(), "Start menu", "search for Velora Terminal"),
         check(profile_folder().join("velora.json").exists(), "Terminal", "Windows Terminal profile, its tab says Velora Terminal"),
         check(registered, "Installed apps", "uninstall Velora from Windows Settings like any app"),
-        Line::from(""),
-        Line::from("  Found on this computer:").fg(ACCENT).bold(),
-    ];
+        ]);
+    } else {
+        let open = if MAC { "double-click \"Velora Terminal\" on your Desktop" } else { "Velora Terminal is in your apps menu" };
+        let typed = if crate::os::had_local_bin() { "velora".to_string() } else { exe().display().to_string() };
+        lines.extend([
+            check(launcher().exists(), "Open it", open),
+            check(true, "In a terminal", &format!("type {typed}")),
+            check(true, "Uninstall", &format!("type {typed} --uninstall")),
+        ]);
+    }
+    lines.extend([Line::from(""), Line::from("  Found on this computer:").fg(ACCENT).bold()]);
     lines.extend(found().iter().map(|(ok, name, detail)| check(*ok, name, detail)));
     lines.extend([Line::from(""), Line::from("  Enter  open Velora Terminal     Esc  close").fg(DIM)]);
     if page(&theme, "Velora Terminal setup", &lines, &[KeyCode::Enter, KeyCode::Esc])? != KeyCode::Enter {
         return Ok(false);
+    }
+    if !WINDOWS {
+        return Ok(true); // it goes on right here
     }
     // Open the installed Velora in Windows Terminal with its profile; if that fails, run it right here.
     let wt = local_app_data().join(r"Microsoft\WindowsApps\wt.exe");
@@ -294,9 +325,9 @@ pub(crate) fn uninstall() -> io::Result<()> {
             Line::from("  Uninstall Velora Terminal?").fg(ACCENT).bold(),
             Line::from(""),
             Line::from("  This removes:").fg(TEXT),
-            Line::from("    • the desktop and Start menu shortcuts").fg(DIM),
-            Line::from("    • the Windows Terminal profile").fg(DIM),
-            Line::from("    • Velora Terminal itself, and its Installed apps entry").fg(DIM),
+            Line::from(if WINDOWS { "    • the desktop and Start menu shortcuts" } else if MAC { "    • \"Velora Terminal\" on your Desktop" } else { "    • Velora in your apps menu" }).fg(DIM),
+            Line::from(if WINDOWS { "    • the Windows Terminal profile, and the Installed apps entry" } else { "    • its icon" }).fg(DIM),
+            Line::from("    • Velora Terminal itself").fg(DIM),
             Line::from(format!("    • your Velora settings, chat and notes: {notes}")).fg(DIM),
             Line::from(""),
             Line::from(format!("  Your Rust projects in {} are not touched.", home().join("rust-practice").display())).fg(BLUE),
@@ -311,25 +342,36 @@ pub(crate) fn uninstall() -> io::Result<()> {
     }
 
     let mut done = Vec::new();
-    for shortcut in desktop_shortcuts().into_iter().chain([start_menu_shortcut()]) {
-        if shortcut.exists() {
-            done.push(check(std::fs::remove_file(&shortcut).is_ok(), "Shortcut", &shortcut.display().to_string()));
-        }
+    if !WINDOWS {
+        done.push(check(std::fs::remove_file(launcher()).is_ok() || !launcher().exists(), "Launcher", &launcher().display().to_string()));
+        done.push(check(std::fs::remove_file(exe()).is_ok(), "Program", &exe().display().to_string()));
     }
-    done.push(check(std::fs::remove_dir_all(profile_folder()).is_ok() || !profile_folder().exists(), "Terminal", "profile removed"));
-    let unregistered = Command::new("reg").args(["delete", KEY, "/f"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    done.push(check(unregistered.is_ok_and(|status| status.success()), "Installed apps", "entry removed"));
+    if WINDOWS {
+        for shortcut in desktop_shortcuts().into_iter().chain([start_menu_shortcut()]) {
+            if shortcut.exists() {
+                done.push(check(std::fs::remove_file(&shortcut).is_ok(), "Shortcut", &shortcut.display().to_string()));
+            }
+        }
+        done.push(check(std::fs::remove_dir_all(profile_folder()).is_ok() || !profile_folder().exists(), "Terminal", "profile removed"));
+        let unregistered = Command::new("reg").args(["delete", KEY, "/f"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        done.push(check(unregistered.is_ok_and(|status| status.success()), "Installed apps", "entry removed"));
+    }
     if keep_notes {
         done.push(check(true, "Notes", &format!("kept in {}", data_dir().display())));
     } else {
         done.push(check(std::fs::remove_dir_all(data_dir()).is_ok(), "Notes", "settings, chat and notes deleted"));
     }
-    done.push(check(true, "Program", "is removed as soon as this window closes"));
+    if WINDOWS {
+        done.push(check(true, "Program", "is removed as soon as this window closes"));
+    }
     let mut lines = vec![Line::from("  Velora Terminal is uninstalled. Bye, and keep learning Rust!").fg(ACCENT).bold(), Line::from("")];
     lines.extend(done);
     lines.extend([Line::from(""), Line::from("  Press Enter to close.").fg(DIM)]);
     page(&theme, "Velora Terminal", &lines, &[KeyCode::Enter, KeyCode::Esc])?;
 
+    if !WINDOWS {
+        return Ok(());
+    }
     // A running program can't delete itself, so a helper waits a moment and then removes it.
     let dir = exe().parent().map(|dir| dir.display().to_string()).unwrap_or_default();
     let script = if dir.ends_with("Velora Terminal") {

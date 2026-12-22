@@ -653,7 +653,13 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 45] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 46] = [
+    ("2.2.0", &[
+        "Velora works on Linux and macOS too, not only on Windows",
+        "downloads: a page with Velora for Windows, Linux and macOS, for when you change to another system",
+        "Send more messages while Claude or Codex is still busy: they wait, and go when it's done",
+        "send now on a waiting message stops the answer and sends it right away; remove takes it out",
+    ]),
     ("2.1.7", &["A Velora that is open tells you about a new version within about a minute, not only when you open it"]),
     ("2.1.6", &["Click a command to run it: in the Tab list, in help, in an answer, or one you ran before", "Every link, file and folder on the screen is underlined and opens with a click, also the ones ls shows and the folder at the top"]),
     ("2.1.5", &["undo takes back what Claude or Codex changed in your files, and redo changes it again", "The card where they ask for a change has pages, so you can read all of it before you say yes", "You can run other commands while Claude or Codex works", "Esc twice stops a command or an answer. Ctrl+C only copies now, it never stops anything", "Text you select with Shift is blue too"]),
@@ -1351,7 +1357,7 @@ mod tests {
         let tools = ["cargo", "rustc", "rustdoc", "rustfmt", "cargo-clippy"];
         for (cmd, _, _) in COMMANDS.iter().filter(|(name, _, _)| !name.contains(' ') && !tools.contains(name)) {
             assert!(!matches!(parse(&format!("/{cmd}")), Action::Unknown(_)), "{cmd}");
-            assert!(!matches!(parse(cmd), Action::Shell(s) if s == *cmd), "{cmd}");
+            assert!(*cmd == "pwd" || !matches!(parse(cmd), Action::Shell(s) if s == *cmd), "{cmd}"); // (pwd is the same word on Linux)
         }
         // And every program command is in that list.
         for (name, _, _) in PROGRAMS {

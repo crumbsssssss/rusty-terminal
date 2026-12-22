@@ -31,6 +31,7 @@ mod taskbar {
 }
 mod undo;
 mod update;
+mod waiting;
 mod ui;
 
 use std::io;
@@ -142,6 +143,7 @@ struct App {
     spent: (u64, f64),            // tokens and dollars since Velora was opened (shown in the header)
     limits: Option<String>,       // how full your limits are, like "5h 12% · week 40%"
     answer_open: bool,      // the last answer line is unfinished: more text goes on its end
+    waiting_messages: waiting::Waiting, // messages for an AI that is still busy
     run_next: Option<String>, // a command a click asked for, run by the main loop
 }
 
@@ -215,6 +217,7 @@ impl App {
             spent: (0, 0.0),
             limits: None,
             answer_open: false,
+            waiting_messages: Default::default(),
             run_next: None,
         };
         // The first time, a short guide; after that a one-line welcome.
@@ -271,12 +274,18 @@ impl App {
             running.stop();
             return self.say("(stopped)", Color::LightRed);
         }
+        self.waiting_messages.pause();
+        self.stop_ai("(interrupted)");
+    }
+
+    fn stop_ai(&mut self, why: &str) {
         if let Some(ai) = &mut self.ai_running {
             ai.stop();
         }
         self.turn = None;
+        self.approval = None;
         self.approvals_waiting.clear();
-        self.as_ai(|app| app.say("(interrupted)", Color::LightRed));
+        self.as_ai(|app| app.say(why, Color::LightRed));
     }
 
     /// Puts a new text in the input box, with the cursor at its end.
@@ -322,6 +331,7 @@ impl App {
         let Some(code) = exit_code else { return };
         self.ai_running = None;
         self.asking = false;
+        self.waiting_messages.answer_done(code == 0);
         // What the answer used: tokens, money, and how full your limits are now.
         let mut time = format!("* Worked for {:.1}s", self.ai_started.elapsed().as_secs_f32());
         if let Some((tokens, usd)) = self.cost.take() {
@@ -405,6 +415,7 @@ impl App {
                     self.question = self.question_waiting.take();
                 }
             }
+            self.send_waiting();
             if let Some(release) = update::take_newer() {
                 self.say(&format!("  ↑ Velora v{} is out. Type update, or click here, to get it.", release.version), crate::ui::BLUE);
             }
@@ -605,8 +616,19 @@ impl App {
                     self.history_pos += 1;
                     self.set_input(self.history.get(self.history_pos).cloned().unwrap_or_default());
                 }
-                // Still answering, and in its mode this is the next question: your text waits in the box.
-                KeyCode::Enter if self.asking && self.mode.is_ai() && self.running.is_none() => {}
+                // Still answering, and in its mode this is the next question: it waits in line. Enter on an empty box
+                // sends the first one now.
+                KeyCode::Enter if self.asking && self.mode.is_ai() && self.running.is_none() && !["undo", "redo"].contains(&self.input.trim()) => {
+                    let text = std::mem::take(&mut self.input);
+                    self.cursor = 0;
+                    if text.trim().is_empty() {
+                        self.send_now(0);
+                    } else {
+                        self.history.push(text.clone());
+                        self.history_pos = self.history.len();
+                        self.wait_in_line(self.ai(), text.trim());
+                    }
+                }
                 KeyCode::Enter => {
                     let line = std::mem::take(&mut self.input);
                     self.cursor = 0;
@@ -622,6 +644,9 @@ impl App {
                         continue;
                     }
                     if line.trim().is_empty() {
+                        if self.mode.is_ai() {
+                            self.send_now(0); // they waited for you
+                        }
                         continue;
                     }
                     // In claude and codex mode every line is a question (but undo and redo); in rust and python mode it's a command.
@@ -848,6 +873,9 @@ impl App {
                     Click::Run(_) | Click::Command(_) if self.picker.is_some() || self.question.is_some() || self.approval.is_some() => {}
                     Click::Run(command) => self.run_next = Some(command),
                     Click::Command(command) => self.set_input(command),
+                    Click::SendNow(i) if self.picker.is_none() && self.question.is_none() => self.send_now(i),
+                    Click::SendNow(_) => {} // a card is open: answer it first
+                    Click::Unsend(i) => self.waiting_messages.remove(i),
                     Click::Update => self.run_next = Some("update".into()),
                     Click::Undo => {
                         self.say("> undo", Color::White);

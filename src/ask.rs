@@ -521,7 +521,9 @@ impl App {
     pub(crate) fn ask_either(&mut self, question: &str) {
         if !self.can_pick_who() {
             self.ask(question);
-        } else if !self.ai_busy() {
+        } else if self.asking {
+            self.wait_in_line(self.asked, question);
+        } else {
             self.open_list(Pick::Who, Some(question.to_string()));
         }
     }
@@ -532,6 +534,9 @@ impl App {
     }
 
     pub(crate) fn ask_who(&mut self, ai: Ai, question: &str) {
+        if self.asking {
+            return self.wait_in_line(ai, question);
+        }
         match ai {
             Ai::Claude => self.ask_claude(question),
             Ai::Codex => self.ask_codex(question),

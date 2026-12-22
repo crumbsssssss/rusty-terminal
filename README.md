@@ -2,21 +2,45 @@
 
 # Velora Terminal
 
-A Windows terminal made for learning Rust (and Python): friendly errors, 16 themes, and Claude or ChatGPT to help when you're stuck.
+A terminal for Windows, Linux and macOS, made for learning Rust (and Python): friendly errors, 16 themes, and Claude or ChatGPT to help when you're stuck.
 
 ![Velora Terminal after a failed run, with "Ask Claude about this"](docs/screenshot.png)
 
 ## Download
 
+### Windows
+
 Get the setup .exe from the **[latest release](https://github.com/crumbsssssss/velora-terminal/releases/latest)** and double-click it.
 The setup page installs Velora, makes a desktop shortcut and checks for Rust and Claude Code.
 
 - Windows may say "Windows protected your PC" because the file isn't signed: click **More info → Run anyway**.
+- Uninstall it from **Settings → Apps → Installed apps**.
+
+### Linux
+
+Paste this in a terminal. It puts Velora in `~/.local/bin` and opens the setup page, which adds it to your apps menu.
+
+```sh
+mkdir -p ~/.local/bin && curl -L https://github.com/crumbsssssss/velora-terminal/releases/latest/download/velora-linux-$(uname -m).tar.gz | tar xz -C ~/.local/bin && ~/.local/bin/velora --setup
+```
+
+### macOS
+
+Paste this in Terminal. It puts Velora in `~/.local/bin` and opens the setup page, which puts "Velora Terminal" on your desktop.
+
+```sh
+mkdir -p ~/.local/bin && curl -L https://github.com/crumbsssssss/velora-terminal/releases/latest/download/velora-macos-$(uname -m).tar.gz | tar xz -C ~/.local/bin && ~/.local/bin/velora --setup
+```
+
+On Linux and macOS, `~/.local/bin/velora --uninstall` removes it again.
+
+### Everywhere
+
 - You need [Rust](https://rustup.rs). The Claude features (`ask`, `why`, Ask Claude) need [Claude Code](https://claude.com/claude-code) with a Claude Pro or Max plan.
 - The ChatGPT features (`askcodex`, codex mode) need [Codex](https://openai.com/codex) signed in with ChatGPT. Without it they stay hidden.
 - Python mode needs [Python](https://www.python.org/downloads/).
 - Velora tells you when a new version is out. Type `update` to get it.
-- Uninstall it from **Settings → Apps → Installed apps**.
+- Changed to another system? Type `downloads` to get Velora for it.
 
 ## What it does
 
@@ -27,6 +51,7 @@ The setup page installs Velora, makes a desktop shortcut and checks for Rust and
 - `logo PICTURE` puts your own picture as the logo
 - Shift+Tab (or a click on the mode) goes through rust mode, python mode, claude mode and codex mode (only the ones you have). In claude and codex mode you just type to talk
 - Claude and Codex ask before they change a file or run a command, and `undo` takes the change back (`redo` makes it again). You can run other commands while they work; Esc twice stops them
+- Send more messages while they're busy: they wait and go when the answer is done. **send now** stops the answer and sends that one right away
 - Click a command to run it (in the Tab list, `help`, an answer, or one you ran before), and click any link, file or folder to open it
 - Ctrl+R history search, a first-time guide (`guide`), `changelog` and `credits`
 
@@ -51,12 +76,12 @@ Type `community` to see projects, plugins and extensions other people made, and 
 - An **extension** is a look: a file of colours, with no code.
 
 Submitting opens a GitHub issue. A scan checks the zip, and it is only listed after a person approved it. Velora then checks that it is that exact
-file and scans it again on your computer, with Windows Defender too, before you can use it. `scan ZIP` does this for any zip.
+file and scans it again on your computer, with Windows Defender too on Windows, before you can use it. `scan ZIP` does this for any zip.
 **A scan can miss things, so only run code from people you trust.**
 
 ## Build it yourself
 
-```powershell
+```sh
 cargo install --path .
 ```
 

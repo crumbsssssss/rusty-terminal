@@ -882,7 +882,7 @@ mod tests {
     #[test]
     fn plugins_cant_take_other_names() {
         assert_eq!(name_problem("dice-roll"), None);
-        for bad in ["git", "run", "ls", "python", "cargo", "Dice", "a", "x;y", "-x", "notepad"] {
+        for bad in ["git", "run", "ls", "python", "cargo", "Dice", "a", "x;y", "-x", if crate::os::WINDOWS { "notepad" } else { "tar" }] {
             assert!(name_problem(bad).is_some(), "{bad}");
         }
     }

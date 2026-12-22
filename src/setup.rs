@@ -166,6 +166,7 @@ pub(crate) fn register(icon: &str) -> bool {
 }
 
 /// The Installed apps entry shows the icon in the current theme's colours too.
+#[cfg(windows)]
 pub(crate) fn set_display_icon(icon: &str) {
     let registered = Command::new("reg").args(["query", KEY]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     if registered.is_ok_and(|status| status.success()) {

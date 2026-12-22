@@ -207,7 +207,8 @@ pub(crate) fn selection_colour(theme: Option<&str>) {
 const SPINNER: [char; 10] = ['·', '✢', '*', '✶', '✻', '✽', '✻', '✶', '*', '✢'];
 const SHIMMER: Color = Color::Rgb(245, 178, 150); // the lighter salmon that sweeps across the verb
 // Shown under the thinking line, one per question.
-const TIPS: [&str; 7] = [
+const TIPS: [&str; 8] = [
+    "You can send more messages now: they wait, and go when it's done",
     "Press Esc twice to stop the answer",
     "You can run other commands while it works (in rust or python mode)",
     "Type usage to see your limits",
@@ -392,6 +393,8 @@ pub(crate) enum Click {
     Mode,             // rust mode / claude mode: switch to the other one
     ApprovalPage(usize), // another page of that card
     Undo,             // the "Changed 2 files" line after an answer: takes that back
+    SendNow(usize),   // a message that waits for the AI: stop the answer and send it
+    Unsend(usize),    // the same message: don't send it
     Update,           // the "new version is out" notice: opens the update page
 }
 
@@ -736,6 +739,10 @@ impl App {
             rows.push(Line::from(format!("  └  Tip: {}", TIPS[self.history.len() % TIPS.len()])).fg(DIM));
         }
 
+        let (waiting, clicks) = self.waiting_messages.lines(self.asking.then_some(self.asked), width);
+        words.extend(clicks.into_iter().map(|(i, word, click)| (rows.len() + i..rows.len() + i + 1, word.to_string(), click)));
+        rows.extend(waiting);
+
         // Show the newest rows, or older ones when scrolled up. `scroll` counts rows from the bottom.
         let visible = output.height as usize;
         let max_top = rows.len().saturating_sub(visible);
@@ -1000,7 +1007,13 @@ impl App {
             if self.running.is_some() {
                 spans.push(Span::from("  ● running…").fg(ACCENT).bold());
             }
-            let input = if self.running.is_some() { "type to send input · " } else { "" };
+            let input = if self.running.is_some() {
+                "type to send input · "
+            } else if self.mode.is_ai() && !self.waiting_messages.is_empty() {
+                "Enter sends the first one now · "
+            } else {
+                ""
+            };
             spans.push(Span::from(format!(" ({input}Esc {} to stop)", if self.esc_once() { "again" } else { "twice" })).fg(DIM));
         } else if !list.is_empty() {
             spans.push(Span::from("  · ↑/↓ pick · Enter fill in · click to run · Esc close").fg(DIM));

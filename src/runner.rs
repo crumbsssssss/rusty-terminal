@@ -176,17 +176,6 @@ impl Running {
         }
     }
 
-    /// Gives the program all of `text` as its input, then closes its input so it knows nothing more is coming.
-    pub(crate) fn send_all(&mut self, text: String) {
-        if let Some(mut stdin) = self.stdin.take() {
-            // On a thread: a long text can fill the pipe, and waiting for the program to read it would freeze the screen.
-            thread::spawn(move || {
-                let _ = stdin.write_all(text.as_bytes());
-                // `stdin` is dropped here, which closes the pipe.
-            });
-        }
-    }
-
     /// Stops the program (Ctrl+C).
     pub(crate) fn stop(&mut self) {
         // child.kill() would only end the shell; this also ends what it started (cargo, your program).
@@ -401,9 +390,10 @@ mod tests {
 
     #[test]
     fn spawns_a_program_and_sends_all_its_input() {
-        // `sort` reads until its input is closed, so this only ends if send_all closes stdin.
+        // `sort` reads until its input is closed, so this only ends if close_input closes stdin.
         let mut running = spawn(Command::new("sort")).unwrap();
-        running.send_all("pear\napple \"quoted\"\n".to_string());
+        running.send_line("pear\napple \"quoted\"");
+        running.close_input();
         let (lines, code) = finish(&mut running);
         assert_eq!(lines, ["apple \"quoted\"", "pear"]);
         assert_eq!(code, 0);

@@ -69,7 +69,7 @@ def main():
     report = json.loads(out.stdout)
     found = "\n".join(report["found"][:40]) or "nothing"
     title = {"safe": "No known dangers found", "careful": "No known dangers, but look at what it does", "blocked": "Blocked"}[report["level"]]
-    result = f"**Scan: {title}**\n```\n{found}\n```\nSHA-256: {report['sha256']}"
+    result = f"**Language:** {report.get('language', 'not known')}\n**Scan: {title}**\n```\n{found}\n```\nSHA-256: {report['sha256']}"
 
     if report["level"] == "blocked":
         not_yet(result + "\n\nFix this, then edit your text and drag in the new zip.")
@@ -85,7 +85,7 @@ def main():
 
     with open(LIST, encoding="utf-8") as file:
         entries = [old for old in json.load(file) if old["issue"] != entry["issue"]]
-    entries.insert(0, {**entry, "sha256": report["sha256"]})
+    entries.insert(0, {**entry, "sha256": report["sha256"], "language": report.get("language", "")})
     with open(LIST, "w", encoding="utf-8", newline="\n") as file:
         json.dump(entries, file, indent=2, ensure_ascii=False)
         file.write("\n")

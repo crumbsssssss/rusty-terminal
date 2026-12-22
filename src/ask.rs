@@ -302,15 +302,38 @@ impl TokenCount {
     }
 }
 
-/// Everything Claude is told: the instruction, the screen, your notes, then your question.
-pub(crate) fn ask_prompt(screen: &str, notes: &str, question: &str, language: &str) -> String {
+/// Everything Claude is told: the instruction, your settings, the screen, your notes, then your question.
+pub(crate) fn ask_prompt(settings: &str, screen: &str, notes: &str, question: &str, language: &str) -> String {
     let how_to_ask = crate::question::HOW_TO_ASK;
     let instruction = INSTRUCTION.replace("a Rust beginner", &format!("a {language} beginner"));
-    let mut prompt = format!("{instruction} {how_to_ask}\n\nThe last lines of their terminal:\n{screen}\n");
+    let mut prompt = format!("{instruction} {how_to_ask}\n\n{settings}\nThe last lines of their terminal:\n{screen}\n");
     if !notes.trim().is_empty() {
         prompt += &format!("Their project notes ({NOTES}):\n{notes}\n\n");
     }
     prompt + &format!("Their question: {question}\n")
+}
+
+/// Where the settings this AI was last told are kept (newchat forgets them).
+pub(crate) fn told_path(who: Ai) -> PathBuf {
+    data_dir().join(format!("told-{}.txt", who.name().to_lowercase()))
+}
+
+/// Which settings are different from last time. The mode, language and model change all the time, so they
+/// don't count; and the first time nothing does.
+fn changes(before: &str, now: &[String]) -> Vec<String> {
+    let quiet = |line: &str| ["Mode ", "Language ", "Model "].iter().any(|word| line.starts_with(word));
+    now.iter().filter(|line| !before.is_empty() && !quiet(line) && !before.lines().any(|old| old == *line)).cloned().collect()
+}
+
+fn settings_text(settings: &[String], changed: &[String]) -> String {
+    let mut text = "Their settings in Velora right now (they change them by typing effort, model, fast, ultracode, theme or remote; \
+        Remote Control is a Claude Code chat on this computer that they can use from their phone):\n"
+        .to_string();
+    settings.iter().for_each(|line| text += &format!("- {line}\n"));
+    if !changed.is_empty() {
+        text += &format!("New since your last answer: {}. Mention in a few words that you noticed.\n", changed.join(", "));
+    }
+    text
 }
 
 impl App {
@@ -375,7 +398,7 @@ impl App {
                 }
                 return match picker.question {
                     Some(question) => self.ask(&question),
-                    None => self.say(&format!("{} will use {} with {} effort.", self.ai().name(), self.model_name(), EFFORTS[self.effort].0), ACCENT),
+                    None => self.say(&format!("{} will use {} with {} effort.", self.ai().name(), self.model_name(self.ai()), EFFORTS[self.effort].0), ACCENT),
                 };
             }
             _ => {}
@@ -405,8 +428,48 @@ impl App {
         if self.python { "Python" } else { "Rust" }
     }
 
-    pub(crate) fn model_name(&self) -> String {
-        match self.ai() {
+    /// Who the screen is about: the one answering or asking you something, or else who you would ask.
+    pub(crate) fn answering(&self) -> Ai {
+        if self.asking || self.question.is_some() || self.approval.is_some() { self.asked } else { self.ai() }
+    }
+
+    /// The settings Claude or Codex is told with every question, so you never have to explain them.
+    pub(crate) fn settings(&self, who: Ai) -> Vec<String> {
+        let on = |on: bool| if on { "on" } else { "off" };
+        let mut settings = vec![
+            format!("Mode is {} mode", self.mode.name()),
+            format!("Language is {}", self.language()),
+            format!("Model is {} (that is you)", self.model_name(who)),
+            format!("Effort is {}", EFFORTS[self.effort].0),
+            format!("Fast mode is {}", on(is_on("fast"))),
+            format!("Theme is {}", self.theme),
+        ];
+        if who == Ai::Claude {
+            settings.push(format!("Ultracode is {}", on(is_on("ultracode"))));
+        }
+        if crate::plan::ready() {
+            settings.push(format!("Remote Control is {}", on(crate::remote::last_known())));
+        }
+        settings
+    }
+
+    /// The settings as text for the question, and the ones you changed since this AI's last answer.
+    pub(crate) fn settings_note(&self, who: Ai) -> (String, Vec<String>) {
+        let settings = self.settings(who);
+        let changed = changes(&std::fs::read_to_string(told_path(who)).unwrap_or_default(), &settings);
+        (settings_text(&settings, &changed), changed)
+    }
+
+    /// The question is on its way: remember what this AI knows now, and show what it was told is new.
+    pub(crate) fn told_settings(&mut self, who: Ai, changed: &[String]) {
+        let _ = std::fs::write(told_path(who), self.settings(who).join("\n"));
+        if !changed.is_empty() {
+            self.say(&format!("{} was told: {}.", who.name(), changed.join(", ")), ACCENT);
+        }
+    }
+
+    pub(crate) fn model_name(&self, who: Ai) -> String {
+        match who {
             Ai::Claude => MODELS[self.model].0.to_string(),
             Ai::Codex => self.gpt_model().map_or("ChatGPT".into(), |model| model.name),
         }
@@ -418,11 +481,16 @@ impl App {
 
     /// The ask command: with both Claude and Codex here, it first asks which one you want.
     pub(crate) fn ask_either(&mut self, question: &str) {
-        if self.mode.is_ai() || !(crate::plan::ready() && crate::codex::ready()) {
+        if !self.can_pick_who() {
             self.ask(question);
         } else if !self.busy() {
             self.open_list(Pick::Who, Some(question.to_string()));
         }
+    }
+
+    /// You have both, and you aren't in the mode of one of them.
+    pub(crate) fn can_pick_who(&self) -> bool {
+        !self.mode.is_ai() && crate::plan::ready() && crate::codex::ready()
     }
 
     pub(crate) fn ask_who(&mut self, ai: Ai, question: &str) {
@@ -442,7 +510,7 @@ impl App {
         let message = format!("x {model} needs Claude Max or Ultra");
         // Trying again doesn't fill the screen with the same line.
         if self.lines.last().is_none_or(|(line, _)| *line != message) {
-            self.say(&message, Color::LightRed); // not ERROR: that adds "Ask Claude about this"
+            self.say(&message, Color::LightRed); // not ERROR: that adds "Ask AI about this"
         }
     }
 
@@ -460,7 +528,8 @@ impl App {
         let notes = std::fs::read_to_string(NOTES).unwrap_or_default();
         // Ultracode is switched on by its keyword in the question.
         let question = if is_on("ultracode") { format!("ultracode {question}") } else { question.to_string() };
-        let prompt = ask_prompt(&screen, &notes, &question, self.language());
+        let (settings, changed) = self.settings_note(Ai::Claude);
+        let prompt = ask_prompt(&settings, &screen, &notes, &question, self.language());
         // Fast mode is a Claude Code setting; it goes in a file because Windows mangles quotes in arguments.
         let fast = data_dir().join("ask-settings.json");
         let fast_on = is_on("fast") && std::fs::write(&fast, r#"{"fastMode":true}"#).is_ok();
@@ -496,6 +565,7 @@ impl App {
                 let message = serde_json::json!({"type": "user", "message": {"role": "user", "content": prompt}});
                 running.send_line(&message.to_string());
                 self.running = Some(running);
+                self.told_settings(Ai::Claude, &changed);
                 self.start_answer(Ai::Claude);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.say(
@@ -640,6 +710,16 @@ mod tests {
     }
 
     #[test]
+    fn notices_changed_settings() {
+        let now = ["Mode is codex mode".to_string(), "Theme is ocean".into(), "Remote Control is on".into()];
+        assert!(changes("", &now).is_empty()); // the first question: nothing to compare with
+        assert_eq!(changes("Mode is rust mode\nTheme is ocean\nRemote Control is off", &now), ["Remote Control is on"]);
+        let text = settings_text(&now, &["Remote Control is on".into()]);
+        assert!(text.contains("- Mode is codex mode\n") && text.contains("New since your last answer: Remote Control is on."));
+        assert!(!settings_text(&now, &[]).contains("New since"));
+    }
+
+    #[test]
     fn ask_lets_you_pick_who_answers() {
         let mut app = App::new();
         app.mode = Mode::Rust;
@@ -698,7 +778,7 @@ mod tests {
         app.picker.as_mut().unwrap().selected = 1;
         app.picker_key(KeyCode::Enter); // goes on to the effort, so nothing is saved
         assert_eq!((app.gpt.as_str(), app.ai(), app.mode), ("gpt-5.6-luna", Ai::Codex, Mode::Codex));
-        assert_eq!(app.model_name(), "GPT-5.6-Luna");
+        assert_eq!(app.model_name(app.ai()), "GPT-5.6-Luna");
         // In codex mode the list opens on ChatGPT's models, and its last row goes to Claude's.
         app.picker = None;
         app.open_picker(Pick::Model, None);
@@ -749,10 +829,10 @@ mod tests {
 
     #[test]
     fn prompt_has_notes_only_when_there_are_some() {
-        let prompt = ask_prompt("> run\n", "", "why?", "Rust");
+        let prompt = ask_prompt("- Theme is ocean\n", "> run\n", "", "why?", "Rust");
         assert!(prompt.starts_with(INSTRUCTION) && prompt.ends_with("Their question: why?\n"));
         assert!(!prompt.contains("NOTES.md"));
-        assert!(ask_prompt("", "", "?", "Python").starts_with("You help a Python beginner"));
-        assert!(ask_prompt("", "- make a game", "next?", "Rust").contains("NOTES.md):\n- make a game"));
+        assert!(ask_prompt("", "", "", "?", "Python").starts_with("You help a Python beginner"));
+        assert!(ask_prompt("", "", "- make a game", "next?", "Rust").contains("NOTES.md):\n- make a game"));
     }
 }

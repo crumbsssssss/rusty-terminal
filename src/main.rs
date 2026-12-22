@@ -102,7 +102,7 @@ struct App {
     show_all: bool,           // Tab on an empty input shows every command
     rust_version: String,
     picker: Option<Picker>, // the model/effort picker, while it is open
-    question: Option<question::Question>, // Claude's question card, while it is open
+    question: Option<question::Card>, // Claude's or Codex's question card, while it is open
     approval: Option<approve::Approval>, // Claude wants to change a file: the Yes/No card
     mode: Mode,
     python: bool,        // the language you're in: Python, or Rust (stays the same in claude and codex mode)
@@ -237,6 +237,12 @@ impl App {
         let Some(running) = &mut self.running else { return };
         let mut new_lines = Vec::new();
         let exit_code = running.poll(&mut new_lines);
+        // A mistake in a Python line doesn't end Python, so there's no "Failed" line to ask about: its error gets that.
+        if running.was_session() {
+            for (line, color) in new_lines.iter_mut().filter(|(line, color)| *color == Color::LightRed && python::error_name(line).is_some()) {
+                (*line, *color) = (format!("x {}", line.trim()), ERROR);
+            }
+        }
         for (line, color) in new_lines {
             // Claude's normal output (not its errors) is stream-json: ask.rs reads it.
             if self.asking && self.asked == ask::Ai::Codex {
@@ -389,7 +395,11 @@ impl App {
             }
             // Claude's question card takes every key while it is open (Ctrl+C closes it, like Esc).
             if self.question.is_some() {
-                self.question_key(if ctrl && key.code == KeyCode::Char('c') { KeyCode::Esc } else { key.code });
+                self.question_key(match key.code {
+                    KeyCode::Char('c') if ctrl => KeyCode::Esc,
+                    KeyCode::Char(_) if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => KeyCode::Null, // not a letter of your answer
+                    code => code,
+                });
                 continue;
             }
             // The model/effort picker takes every key while it is open (Ctrl+C cancels it, like Esc).
@@ -696,9 +706,14 @@ impl App {
                         }
                     }
                     Click::QuestionRow(i) => {
-                        if let Some(mut question) = self.question.take() {
-                            question.selected = i;
-                            self.answer_question(question);
+                        if let Some(card) = &mut self.question {
+                            card.pages[card.page].selected = i;
+                        }
+                        self.answer_question();
+                    }
+                    Click::QuestionPage(i) => {
+                        if let Some(card) = &mut self.question {
+                            card.page = i;
                         }
                     }
                     Click::PickerRow(i) => {
@@ -724,7 +739,7 @@ impl App {
                     }
                     Click::AskAbout(error) => {
                         self.say("> ask about this error", Color::White);
-                        self.ask(&format!("{ABOUT_ERROR}\n\n{error}"));
+                        self.ask_either(&format!("{}\n\n{error}", ABOUT_ERROR.replace("Rust", self.language())));
                     }
                     // VS Code's `code --goto file:line:column` opens the file at that spot.
                     Click::File(place) => self.open_place(&place),
@@ -805,7 +820,7 @@ fn cell_pixels() -> Option<(u16, u16)> {
     }
 }
 
-/// What Claude is asked when you click "Ask Claude about this" under an error.
+/// What Claude is asked when you click "Ask AI about this" under an error.
 const ABOUT_ERROR: &str = "I got this error in my terminal. In simple words for a Rust beginner: what does it mean and what should I do? If it's about my code, say which file and line, and give a hint or a tiny example, but don't write the whole fixed code for me. Here is the error:";
 
 /// The `skip`-th newest command you typed that contains `query`.
@@ -918,6 +933,7 @@ fn main() -> io::Result<()> {
     app.fit_logo();
     update::check_in_background(); // is there a newer Velora? (says so when the answer comes)
     codex::check_in_background(); // Codex, signed in? (shows the ChatGPT features)
+    remote::check_in_background(); // Remote Control, still on from last time?
     plan::check_in_background(); // Claude Code and a Pro, Max or Ultra plan? (shows the Claude features)
     taskbar::apply(&logo::icon_path(&app.theme)); // own taskbar button
     ignore_ctrl_c();

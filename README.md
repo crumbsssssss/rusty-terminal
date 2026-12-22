@@ -21,7 +21,7 @@ The setup page installs Velora, makes a desktop shortcut and checks for Rust and
 ## What it does
 
 - `new`, `run`, `build`, `check`, `test` and the other cargo commands, with errors in plain red and a short summary
-- **Ask Claude about this** under every error, and `why` to explain the last one
+- **Ask AI about this** under every error, and `why` to explain the last one. With both Claude and Codex, you pick who answers
 - Click everything: past commands, the `-->` line of an error opens the file in VS Code
 - 16 themes (`theme`), one with your own colours; the desktop and taskbar icon follow the theme
 - `logo PICTURE` puts your own picture as the logo
@@ -42,7 +42,7 @@ another project or with Rust. In rust mode those same words belong to cargo, and
 
 ## Community
 
-Type `community` to see projects, plugins and extensions other people made, and `submit` to send in your own.
+Type `community` to see projects, plugins and extensions other people made, and `submit` to send in your own. Each one says which language it's for (Rust, Python or any); Velora finds that out from the files.
 
 - A **project** is a Rust or Python project, ready to `run`.
 - A **plugin** adds commands. `newplugin NAME` makes one: a folder with a `velora-plugin.json`.

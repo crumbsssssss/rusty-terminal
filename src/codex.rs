@@ -229,9 +229,10 @@ impl App {
             Ok(folder) => folder,
             Err(e) => return self.say(&format!("Could not make a folder for Codex: {e}"), Color::LightRed),
         };
+        let (settings, changed) = self.settings_note(Ai::Codex);
         let notes = std::fs::read_to_string(NOTES).unwrap_or_default();
         let turn = Turn {
-            prompt: crate::ask::ask_prompt(&self.last_lines(), &notes, question, self.language()),
+            prompt: crate::ask::ask_prompt(&settings, &self.last_lines(), &notes, question, self.language()),
             effort: fitting_effort(&model.efforts, self.effort),
             model,
             folder: folder.display().to_string(),
@@ -249,6 +250,7 @@ impl App {
                 hello().into_iter().chain([turn.open_chat()]).for_each(|message| running.send_line(&message.to_string()));
                 self.turn = Some(turn);
                 self.running = Some(running);
+                self.told_settings(Ai::Codex, &changed);
                 self.start_answer(Ai::Codex);
             }
             Err(e) => self.say(&format!("Could not start Codex: {e}"), Color::LightRed),
@@ -365,7 +367,7 @@ impl App {
             return Ok(());
         }
         let Some(program) = program() else { return Ok(()) };
-        let note = self.save_log("/quit")?;
+        let note = self.save_log(Ai::Codex, "/quit")?;
         let folder = claude_dir()?;
         let intro = format!("Codex in {}. All of Codex's commands work here. Type /quit to go back.\n", folder.display());
         self.take_over(terminal, "Codex", &intro, None, || {

@@ -4,11 +4,25 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::commands::{claude_dir, data_dir, home};
 
 /// What to say once starting or stopping is done (it takes a few seconds, so it runs on a thread).
 static NEWS: Mutex<Option<(String, bool)>> = Mutex::new(None);
+
+/// Whether it was on the last time Velora looked. Asking Claude Code takes a second, so questions use this.
+/// shortcut: a session that ends by itself is only noticed when Velora starts, or when you type remote.
+static ON: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn last_known() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// At start, in the background: is it still on from last time?
+pub(crate) fn check_in_background() {
+    std::thread::spawn(is_on);
+}
 
 /// Where the background session's id is kept, so "remote off" knows what to stop.
 fn id_path() -> PathBuf {
@@ -29,6 +43,7 @@ pub(crate) fn is_on() -> bool {
     if !running {
         let _ = std::fs::remove_file(id_path());
     }
+    ON.store(running, Ordering::Relaxed);
     running
 }
 
@@ -61,6 +76,7 @@ pub(crate) fn start() {
         match read_id(&printed) {
             Some(id) => {
                 let _ = std::fs::write(id_path(), &id);
+                ON.store(true, Ordering::Relaxed);
                 tell("Remote Control is on. Open claude.ai/code or the Claude app on your phone and pick \"Velora Terminal\". Type remote off to stop it.", true);
             }
             None if printed.contains("not trusted") => {
@@ -76,6 +92,7 @@ pub(crate) fn stop() {
     let _ = std::fs::remove_file(id_path());
     std::thread::spawn(move || {
         claude(&["stop", id.trim()], &home());
+        ON.store(false, Ordering::Relaxed);
         tell("Remote Control is off.", true);
     });
 }

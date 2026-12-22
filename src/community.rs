@@ -70,6 +70,14 @@ struct Entry {
     author: String,
     url: String,
     sha256: String,
+    language: &'static str, // one of LANGUAGES, or nothing if the list doesn't say
+}
+
+/// Which language you use it in. Plugins and extensions work in every mode.
+const LANGUAGES: [&str; 3] = ["Rust", "Python", "any language"];
+
+pub(crate) fn language(folder: &Path, kind: Tab) -> &'static str {
+    LANGUAGES[if kind != Tab::Projects { 2 } else if inside(folder).join("Cargo.toml").exists() { 0 } else { 1 }]
 }
 
 /// Text from other people, made safe to draw: no control letters, one line, not too long.
@@ -100,6 +108,7 @@ fn read_list(text: &str) -> Option<Vec<Entry>> {
             description: clean(text("description")?, LONGEST),
             author: clean(text("author")?, 40),
             sha256: text("sha256")?.to_lowercase(),
+            language: LANGUAGES.into_iter().find(|language| text("language") == Some(*language)).unwrap_or_default(),
             url,
         };
         (good_url && entry.sha256.len() == 64 && !entry.title.is_empty()).then_some(entry)
@@ -533,7 +542,7 @@ impl Page {
                 };
                 let what = match source(form.kind) {
                     Ok(folder) if folder.as_os_str().is_empty() => Line::from("  Sends your own colours (theme mine; change them with color)").fg(DIM),
-                    Ok(folder) => Line::from(format!("  Sends this folder: {}", folder.display().to_string().replacen(&home().display().to_string(), "~", 1))).fg(DIM),
+                    Ok(folder) => Line::from(format!("  Language: {}. Sends this folder: {}", language(&folder, form.kind), folder.display().to_string().replacen(&home().display().to_string(), "~", 1))).fg(DIM),
                     Err(why) => Line::from(format!("  {why}")).fg(ERROR),
                 };
                 put(vec![Line::from("Share something you made. It's scanned first, then you send it in on GitHub.").fg(TEXT)], 5, 1);
@@ -560,6 +569,7 @@ impl Page {
                         Span::from(if on { "› " } else { "  " }).fg(BLUE).bold(),
                         Span::from(entry.title.clone()).fg(if on { BLUE } else { TEXT }).bold(),
                         Span::from(format!("  by {}", entry.author)).fg(DIM),
+                        Span::from(if entry.language.is_empty() { String::new() } else { format!("  · {}", entry.language) }).fg(BLUE),
                         Span::from(if installed_at(entry).is_some() { "  ✓ you have it" } else { "" }).fg(ACCENT),
                     ]));
                     let width = area.width.saturating_sub(8) as usize;
@@ -594,6 +604,14 @@ fn detail(entry: &Entry, scan: Option<&Result<Unpacked, String>>) -> (Vec<Line<'
         Line::from(entry.description.clone()).fg(TEXT),
         Line::from(""),
     ];
+    let how = match entry.language {
+        "Rust" => "Velora goes to rust mode when you take it",
+        "Python" => "Velora goes to python mode when you take it",
+        _ => "it works in every mode",
+    };
+    if !entry.language.is_empty() {
+        lines.extend([Line::from(vec![Span::from(format!("Language: {}", entry.language)).fg(BLUE).bold(), Span::from(format!("  ({how})")).fg(DIM)]), Line::from("")]);
+    }
     let unpacked = match scan {
         None => {
             lines.push(Line::from("Velora downloads it and scans it first. Nothing in it runs until you say so.").fg(DIM));
@@ -806,7 +824,7 @@ impl App {
 /// Example pages for the pictures in ui.rs.
 #[cfg(test)]
 pub(crate) fn example_pages(mut save: impl FnMut(&str, &mut dyn FnMut(&mut Frame))) {
-    let entry = |title: &str, about: &str| Entry { kind: Tab::Projects, title: title.into(), description: about.into(), author: "example-user".into(), url: String::new(), sha256: String::new() };
+    let entry = |title: &str, about: &str| Entry { kind: Tab::Projects, title: title.into(), description: about.into(), author: "example-user".into(), url: String::new(), sha256: String::new(), language: "Python" };
     let weather = entry("Weather in the terminal", "Shows today's weather for your city with little drawings.");
     let scanned = |file: &str, text: &str| {
         let mut report = crate::scan::Report { defender: true, ..Default::default() };
@@ -821,7 +839,7 @@ pub(crate) fn example_pages(mut save: impl FnMut(&str, &mut dyn FnMut(&mut Frame
         ("24-community-submit", Tab::Submit, View::List),
     ] {
         let mut page = Page::new(tab, 7);
-        page.entries = Ok(vec![entry("Guess the number", "A small game: the computer picks a number and you guess it. Good first project."), weather.clone()]);
+        page.entries = Ok(vec![Entry { language: "Rust", ..entry("Guess the number", "A small game: the computer picks a number and you guess it. Good first project.") }, weather.clone()]);
         page.view = view;
         page.form = Form { kind: Tab::Extensions, title: "Deep purple".into(), description: "A calm dark theme with purple commands and a gold logo.".into(), focus: 2 };
         save(name, &mut |frame| page.draw(frame));
@@ -842,6 +860,12 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!((entries[0].kind, entries[0].title.as_str()), (Tab::Projects, "My[31m game")); // no colour codes
         assert_eq!(read_list("oops"), None);
+        let mut known = one("project", good);
+        assert_eq!(entries[0].language, ""); // an older list doesn't say
+        known["language"] = json!("Python");
+        assert_eq!(read_list(&json!([known]).to_string()).unwrap()[0].language, "Python");
+        known["language"] = json!("Klingon");
+        assert_eq!(read_list(&json!([known]).to_string()).unwrap()[0].language, "");
     }
 
     #[test]
@@ -873,6 +897,9 @@ mod tests {
         assert!(check_kind(&mut unpacked, Tab::Extensions).is_ok());
         std::fs::write(folder.join(THEME_FILE), "accent #ff8800\nstart calc\n").unwrap();
         assert!(check_kind(&mut unpacked, Tab::Extensions).is_err());
+        assert_eq!((language(&unpacked.dir, Tab::Extensions), language(&unpacked.dir, Tab::Projects)), ("any language", "Python"));
+        std::fs::write(folder.join("Cargo.toml"), "").unwrap();
+        assert_eq!(language(&unpacked.dir, Tab::Projects), "Rust");
         // A command that hides its danger behind JSON's \u letters is still found.
         std::fs::write(folder.join(PLUGIN_FILE), r#"{"commands": [{"name": "dice-roll", "about": "Rolls", "run": "\u0069ex(1)"}]}"#).unwrap();
         assert!(check_kind(&mut unpacked, Tab::Plugins).is_ok());

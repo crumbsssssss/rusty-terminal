@@ -343,7 +343,7 @@ pub(crate) fn scan_for_github(file: &str, kind: &str) {
         crate::community::check_kind(&mut unpacked, kind)?;
         let level = ["safe", "careful", "blocked"][unpacked.report.level() as usize];
         let found: Vec<&String> = unpacked.report.found.iter().map(|(_, line)| line).collect();
-        Ok(json!({"level": level, "found": found, "defender": unpacked.report.defender, "sha256": sha256(zip)}))
+        Ok(json!({"level": level, "found": found, "defender": unpacked.report.defender, "sha256": sha256(zip), "language": crate::community::language(&unpacked.dir, kind)}))
     });
     println!("{}", result.unwrap_or_else(|why| json!({"level": "blocked", "found": [why], "defender": false, "sha256": null})));
 }

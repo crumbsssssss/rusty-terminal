@@ -444,8 +444,18 @@ pub(crate) fn home() -> PathBuf {
     PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into()))
 }
 
-/// Where `cd <dir>` should go: no folder or ~ means home, and ~\x means a folder inside home.
+/// Where `cd <dir>` should go: no folder or ~ means home, and ~\x means a folder inside home. The ways other
+/// terminals write home work too: $HOME, %USERPROFILE%, cd /d. And downloads, desktop or documents work from anywhere.
 fn cd_target(dir: &str) -> PathBuf {
+    let dir = dir.strip_prefix("/d ").or(dir.strip_prefix("/D ")).unwrap_or(dir).trim().trim_matches(['"', '\'']);
+    for name in ["$env:USERPROFILE", "%USERPROFILE%", "$HOME", "%HOMEPATH%"] {
+        if let Some(rest) = dir.get(name.len()..).filter(|rest| dir[..name.len()].eq_ignore_ascii_case(name) && (rest.is_empty() || rest.starts_with(['/', '\\']))) {
+            return home().join(rest.trim_start_matches(['/', '\\']));
+        }
+    }
+    if ["downloads", "desktop", "documents"].contains(&dir.to_lowercase().as_str()) && !Path::new(dir).exists() {
+        return home().join(dir);
+    }
     if dir.is_empty() || dir == "~" {
         return home();
     }
@@ -564,7 +574,7 @@ impl App {
             self.say("✓ Claude Code is on this computer. With a Claude Pro or Max plan it helps you learn Rust:", ACCENT);
             self.say("  ask (question)   ask anything, e.g. ask what is a Vec?", ACCENT);
             self.say("  why              Claude explains your last error simply", ACCENT);
-            self.say("  Ask Claude about this   click it under any error", ACCENT);
+            self.say("  Ask AI about this       click it under any error", ACCENT);
             self.say("  claude           open Claude Code itself (type velora to come back)", ACCENT);
         } else if crate::codex::program().is_some() {
             self.say("✓ Codex is on this computer. Signed in with ChatGPT, it helps you learn Rust: ask, why and codex mode.", ACCENT);
@@ -584,7 +594,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 40] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 41] = [
+    ("2.1.3", &["Codex has its own blue: the whole screen changes colour in codex mode and while Codex answers", "Claude and Codex know your mode, model, effort, theme and Remote Control by themselves, and hear about it when you change one", "Their questions can have pages: go through them with the left and right arrows, and type your own answer right on the card", "community says which language each thing is for: Rust, Python or any", "Every red error has \"Ask AI about this\" under it, also cd and Python ones. It lets you pick Claude or Codex, and so does why", "cd knows $HOME, %USERPROFILE% and /d, and cd downloads works from anywhere"]),
     ("2.1.2", &["ask lets you pick who answers, Claude Code or Codex, when you have both"]),
     ("2.1.1", &["python mode runs Python itself: print(\"Hello\"), x = 5 and so on. Names you make stay until you close Velora", "Tab in python mode lists every word of Python, its modules and its tools, and says what each one does", "Velora finds Python even when it isn't on the PATH, and shows its version at the top in python mode", "Velora community has its own logo"]),
     ("2.1.0", &["community: projects, plugins and extensions from other people. Everything is scanned before you use it", "submit: send in your own, with a title and a description", "codex mode: Shift+Tab, codex and askcodex, if you have Codex", "model has the ChatGPT models too, and ask works with Claude or ChatGPT", "python mode: Shift+Tab or python. new, run, test and add work for Python, and each project keeps its own packages", "A program's question (like Your name?) shows before you answer it"]),
@@ -686,7 +697,7 @@ impl App {
             },
             Action::Scan(file) => self.scan_file(Path::new(&file)),
             // why: a fixed question about the error on screen (it sees the last 100 lines).
-            Action::Why => self.ask(WHY),
+            Action::Why => self.ask_either(WHY),
             Action::Guide => self.guide(),
             Action::Changelog => {
                 self.say("What's new in Velora Terminal (newest first):", ACCENT);
@@ -777,6 +788,9 @@ impl App {
             Action::NewChat => {
                 let _ = std::fs::remove_file(crate::ask::chat_path());
                 let _ = std::fs::remove_file(crate::codex::chat_path());
+                for who in [Ai::Claude, Ai::Codex] {
+                    let _ = std::fs::remove_file(crate::ask::told_path(who));
+                }
                 self.say("New chat: what you asked before is forgotten.", ACCENT);
             }
             Action::Model => self.open_picker(Pick::Model, None),
@@ -809,7 +823,8 @@ impl App {
             },
             Action::Cd(dir) => {
                 if let Err(e) = std::env::set_current_dir(cd_target(&dir)) {
-                    self.say(&format!("cd: {dir}: {e}"), Color::LightRed);
+                    let why = if e.kind() == io::ErrorKind::NotFound { "there's no folder with that name here. Type dir to see what is".into() } else { e.to_string() };
+                    self.say(&format!("x cd {dir}: {why}."), ERROR);
                 }
             }
             Action::Shell(cmd) => self.shell(&cmd),
@@ -966,7 +981,7 @@ impl App {
     }
 
     /// Saves the screen so Claude or Codex can read what happened here. Gives the note that tells them so.
-    pub(crate) fn save_log(&mut self, back: &str) -> io::Result<String> {
+    pub(crate) fn save_log(&mut self, who: Ai, back: &str) -> io::Result<String> {
         let dir = data_dir();
         std::fs::create_dir_all(&dir)?;
         let log = dir.join("log.txt");
@@ -976,9 +991,10 @@ impl App {
             "The user switched here from Velora Terminal, their terminal app for learning Rust and Python. Everything it \
              showed this session (their commands and output, including compiler errors) is in {}. Read that \
              file when they ask about what happened there. They are learning {}: explain simply. To go back to Velora \
-             they type {back}.",
+             they type {back}. Their settings in Velora: {}.",
             log.display(),
-            self.language()
+            self.language(),
+            self.settings(who).join(", ")
         ))
     }
 
@@ -987,7 +1003,7 @@ impl App {
         if self.busy() {
             return Ok(());
         }
-        let note = self.save_log("velora or /velora (or /exit)")?;
+        let note = self.save_log(Ai::Claude, "velora or /velora (or /exit)")?;
         let dir = data_dir();
         // A hook that runs this same program when a prompt is sent: on rust it drops a flag file.
         // The settings go in a file: passed as text on the command line, Windows mangles the quotes.
@@ -1293,6 +1309,11 @@ mod tests {
         assert_eq!(cd_target("~"), home());
         assert_eq!(cd_target("~/code"), home().join("code"));
         assert_eq!(cd_target(".."), PathBuf::from(".."));
+        for dir in ["$HOME\\Downloads", "$env:userprofile/Downloads", "%USERPROFILE%\\Downloads", "/d \"%USERPROFILE%\\Downloads", "Downloads"] {
+            assert_eq!(cd_target(dir), home().join("Downloads"), "{dir}");
+        }
+        assert_eq!(cd_target("$HOMEWORK"), PathBuf::from("$HOMEWORK"));
+        assert_eq!(cd_target("日本語日本語"), PathBuf::from("日本語日本語"));
     }
 
     #[test]

@@ -10,11 +10,11 @@ use ratatui::widgets::Paragraph;
 
 use crate::{App, Mode};
 use crate::ask::{Ai, EFFORTS, Pick, any_ai};
+use crate::question::Card;
 
 // The colours, picked from Claude Code's screen. Change them here to restyle the whole app.
 pub const ACCENT: Color = Color::Rgb(215, 119, 87); // Claude's salmon: notices and the mode line
 pub const SKY: Color = Color::Rgb(90, 165, 230); // python mode
-pub const GREEN: Color = Color::Rgb(25, 180, 140); // codex mode
 pub const BLUE: Color = Color::Rgb(177, 185, 249); // highlighted words, like command names
 pub const TEXT: Color = Color::Rgb(220, 220, 220); // normal text
 pub const ERROR: Color = Color::Rgb(255, 107, 107); // errors: red bar and red text
@@ -130,6 +130,17 @@ pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
         ("light", ERROR) | ("light", Color::LightRed) => rgb(196, 40, 40),
         ("light", CODE) => rgb(50, 90, 170),
         _ => color,
+    }
+}
+
+/// Everything salmon becomes the blue of the highlighted words. It runs before the theme, which has its own two colours.
+fn codex_blue(frame: &mut Frame) {
+    for cell in frame.buffer_mut().content.iter_mut() {
+        cell.fg = match cell.fg {
+            ACCENT => BLUE,
+            SHIMMER => TEXT,
+            other => other,
+        };
     }
 }
 
@@ -308,6 +319,7 @@ fn output_style(text: &str, color: Color) -> (Style, (usize, Style)) {
 pub(crate) enum Click {
     ListRow(usize),   // a command in the suggestion list: fill it in
     PickerRow(usize), // a choice in the model/effort list: pick it
+    QuestionPage(usize), // another page of that card
     QuestionRow(usize), // a choice on Claude's question card: send it to Claude
     ApprovalRow(usize), // Yes / Yes to all / No on Claude's change card
     Link(String), // a web link: open it in the browser
@@ -325,8 +337,8 @@ fn is_problem(text: &str, color: Color) -> bool {
     color == ERROR || text.starts_with("This command needs more")
 }
 
-/// Under a finished block of error lines: a clickable "? Ask Claude about this" row.
-fn end_problem(rows: &mut Vec<Line<'static>>, click_rows: &mut Vec<(usize, Click)>, problem: &mut Vec<String>, ai: Ai) {
+/// Under a finished block of error lines: a clickable "? Ask AI about this" row.
+fn end_problem(rows: &mut Vec<Line<'static>>, click_rows: &mut Vec<(usize, Click)>, problem: &mut Vec<String>) {
     if problem.is_empty() || !any_ai() {
         problem.clear();
         return; // nobody to ask: no "Ask Claude" link
@@ -335,7 +347,7 @@ fn end_problem(rows: &mut Vec<Line<'static>>, click_rows: &mut Vec<(usize, Click
     // A blue link-like line right under the red ones.
     rows.push(Line::from(vec![
         Span::from("  ? ").fg(BLUE).bold(),
-        Span::from(format!("Ask {} about this", ai.name())).fg(BLUE).underlined(),
+        Span::from("Ask AI about this").fg(BLUE).underlined(),
         Span::from(" ›").fg(BLUE),
     ]));
     problem.clear();
@@ -430,9 +442,9 @@ impl App {
         // Claude's question card: borders, the question, a gap, each choice (and its words), "something else", hints.
         // Claude's change card: borders, what, where, gap, the change, gap, question, 3 choices, gap, hints.
         let approval_height = self.approval.as_ref().map_or(0, |a| 12 + a.preview().len());
-        let question_height = self.question.as_ref().map_or(0, |q| {
-            // 2 borders + question + gap + "something else" + gap + hints = 7, plus the choices.
-            7 + q.options.iter().map(|(_, about)| if about.is_empty() { 1 } else { 2 }).sum::<usize>()
+        let question_height = self.question.as_ref().map_or(0, |card| {
+            // 2 borders + question + gap + "something else" + gap + hints = 7, plus the choices, and the pages and a gap.
+            7 + if card.pages.len() > 1 { 2 } else { 0 } + card.now().options.iter().map(|(_, about)| if about.is_empty() { 1 } else { 2 }).sum::<usize>()
         });
         // Hide the header on short windows so the output still has room.
         let header_height = if frame.area().height >= 16 { 4 } else { 0 };
@@ -491,7 +503,7 @@ impl App {
             if is_problem(text, *color) {
                 problem.push(text.clone());
             } else {
-                end_problem(&mut rows, &mut click_rows, &mut problem, self.ai());
+                end_problem(&mut rows, &mut click_rows, &mut problem);
             }
             if text.starts_with("  ↑ Velora v") {
                 click_rows.push((rows.len(), Click::Update));
@@ -542,7 +554,7 @@ impl App {
             }
         }
 
-        end_problem(&mut rows, &mut click_rows, &mut problem, self.ai());
+        end_problem(&mut rows, &mut click_rows, &mut problem);
 
         // While Claude works: "✻ Pondering… (12s · ↓ 340 tokens)" and a tip under it, like Claude Code.
         if self.asking {
@@ -663,10 +675,26 @@ impl App {
         }
 
         // Claude's question card, drawn like Claude Code's: a rounded box, ❯ on the chosen row.
-        if let Some(question) = &self.question {
+        if let Some(Card { pages, page }) = &self.question {
+            let (question, last) = (&pages[*page], pages.len() - 1);
             let card = Rect { y: popup.y + popup.height - question_height as u16, height: question_height as u16, ..popup };
-            let mut lines = vec![Line::from(format!(" {}", question.text)).fg(TEXT).bold(), Line::from("")];
-            let rows = question.options.iter().map(|(label, about)| (label.as_str(), about.as_str())).chain([("Type something else", "")]);
+            let mut lines = Vec::new();
+            if last > 0 {
+                // The pages: " ✓ 1   2   3   (page 2 of 3)". Click one to go there.
+                let mut spans = vec![Span::from(" ")];
+                for (i, one) in pages.iter().enumerate() {
+                    let text = format!("{} {} ", if one.answer.is_some() { "✓" } else { " " }, i + 1);
+                    self.clickable.push((Rect { x: card.x + 2 + 4 * i as u16, y: card.y + 1, width: 4, height: 1 }.intersection(card), Click::QuestionPage(i)));
+                    spans.push(if i == *page { Span::from(text).fg(BLUE).bold().reversed() } else { Span::from(text).fg(DIM) });
+                }
+                spans.push(Span::from(format!("  page {} of {}", page + 1, last + 1)).fg(DIM));
+                lines.extend([Line::from(spans), Line::from("")]);
+            }
+            lines.extend([Line::from(format!(" {}", question.text)).fg(TEXT).bold(), Line::from("")]);
+            // Your own answer is typed right on the last row.
+            let own = if question.selected == question.options.len() { format!("{}▏", question.typed) } else { question.typed.clone() };
+            let own = if question.typed.is_empty() { "Type something else" } else { own.as_str() };
+            let rows = question.options.iter().map(|(label, about)| (label.as_str(), about.as_str())).chain([(own, "")]);
             for (i, (label, about)) in rows.enumerate() {
                 let picked = i == question.selected;
                 let row = Rect { y: card.y + 1 + lines.len() as u16, height: 1 + u16::from(!about.is_empty()), ..card };
@@ -677,7 +705,7 @@ impl App {
                     lines.push(Line::from(format!("      {about}")).fg(DIM));
                 }
             }
-            lines.extend([Line::from(""), Line::from(" Enter to select · ↑/↓ to navigate · 1-9 to pick · Esc to close").fg(DIM)]);
+            lines.extend([Line::from(""), Line::from(format!(" Enter to select · ↑/↓ to navigate · {}1-9 to pick · Esc to close", if last > 0 { "←/→ other page · " } else { "" })).fg(DIM)]);
             let block = ratatui::widgets::Block::bordered()
                 .border_type(ratatui::widgets::BorderType::Rounded)
                 .border_style(Style::new().fg(DIM))
@@ -758,10 +786,9 @@ impl App {
         // Mode line. Ctrl+C stops a running program.
         let mut spans = vec![
             Span::from(format!("  ▸▸ {} mode", self.mode.name())).fg(match self.mode {
-                Mode::Rust => BLUE,
+                Mode::Rust | Mode::Codex => BLUE,
                 Mode::Python => SKY,
                 Mode::Claude => ACCENT,
-                Mode::Codex => GREEN,
             }),
             // The model and effort ask uses.
             Span::from(format!(
@@ -799,6 +826,11 @@ impl App {
             frame.render_widget(Line::from(vec![Span::from(effort).fg(TEXT), Span::from(model).fg(DIM)]).right_aligned(), mode);
         }
 
+        // Codex is blue, not Claude's salmon: in codex mode, and while it answers or asks you something.
+        let busy = self.asking || self.question.is_some() || self.approval.is_some();
+        if if busy { self.asked == Ai::Codex } else { self.mode == Mode::Codex } {
+            codex_blue(frame);
+        }
         paint(&self.theme, frame);
     }
 
@@ -810,7 +842,7 @@ impl App {
             "medium" => "◐",
             _ => "●",
         };
-        (format!("{dot} {level}"), format!(" · {}  ", self.model_name()))
+        (format!("{dot} {level}"), format!(" · {}  ", self.model_name(self.answering())))
     }
 
     /// What a click at (column, row) on a screen this big lands on, at the bottom right.
@@ -1012,6 +1044,20 @@ mod tests {
     }
 
     #[test]
+    fn codex_is_blue_everywhere() {
+        let mut app = crate::App::new();
+        app.theme = "claude".into();
+        app.asking = true;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        for (mode, asked, blue) in [(Mode::Rust, Ai::Claude, false), (Mode::Rust, Ai::Codex, true), (Mode::Codex, Ai::Codex, true), (Mode::Codex, Ai::Claude, false)] {
+            (app.mode, app.asked) = (mode, asked);
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let salmon = terminal.backend().buffer().content.iter().any(|cell| [ACCENT, SHIMMER].contains(&cell.fg));
+            assert_eq!(salmon, !blue, "{} mode, asking {}", mode.name(), asked.name());
+        }
+    }
+
+    #[test]
     fn clicking_the_mode_switches_it() {
         use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
         let mut app = crate::App::new();
@@ -1166,6 +1212,22 @@ mod tests {
         app.find_question();
         app.say("* Worked for 6.2s · 21040 tokens · $0.0019", Color::DarkGray);
         save_preview(&mut app, "8-question");
+
+        // Codex asks more things: a page each, in its own blue.
+        app.question = None;
+        app.asked = Ai::Codex;
+        for text in ["I can make that game.", "", "❓ How hard should it be?", "1. Easy — numbers to 10", "2. Hard — numbers to 1000", "❓ How many tries?", "1. Five", "2. No limit"] {
+            app.say(text, ANSWER);
+        }
+        app.find_question();
+        app.question_key(ratatui::crossterm::event::KeyCode::Char('1'));
+        save_preview(&mut app, "8-question-pages");
+        app.question = None;
+        app.say("Codex was told: Remote Control is on.", ACCENT);
+        app.asking = true;
+        save_preview(&mut app, "5-codex-thinking");
+        app.asking = false;
+        app.asked = Ai::Claude;
 
         // Claude wants to make a file for your project: the Yes/No card.
         app.question = None;

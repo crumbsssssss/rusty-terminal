@@ -655,7 +655,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 44] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 45] = [
+    ("2.1.7", &["A Velora that is open tells you about a new version within about a minute, not only when you open it"]),
     ("2.1.6", &["Click a command to run it: in the Tab list, in help, in an answer, or one you ran before", "Every link, file and folder on the screen is underlined and opens with a click, also the ones ls shows and the folder at the top"]),
     ("2.1.5", &["undo takes back what Claude or Codex changed in your files, and redo changes it again", "The card where they ask for a change has pages, so you can read all of it before you say yes", "You can run other commands while Claude or Codex works", "Esc twice stops a command or an answer. Ctrl+C only copies now, it never stops anything", "Text you select with Shift is blue too"]),
     ("2.1.4", &["Paste a whole Python program in python mode and press Enter: it keeps its lines and runs", "Code you paste into a question for Claude or Codex keeps its lines too", "ChatGPT has its own effort: type effort and pick ChatGPT effort, under max", "Text you select turns blue", "The claude theme is now called default"]),

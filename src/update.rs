@@ -29,7 +29,7 @@ pub(crate) struct Release {
     history: Vec<(String, Vec<String>)>, // the changelog: every version and what was new in it, newest first
 }
 
-/// The newest release, once the check at start has finished (None until then, or if it failed).
+/// A release the background check found, until main shows it.
 static FOUND: Mutex<Option<Release>> = Mutex::new(None);
 /// Set after an update to the new program: when Velora closes, main starts it.
 static RESTART: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -82,6 +82,24 @@ pub(crate) fn latest() -> Result<Release, String> {
     parse(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "GitHub's answer had no Velora download".into())
 }
 
+/// Which version is the newest, from where github.com/…/releases/latest sends you. GitHub's API (which `latest`
+/// asks) allows only 60 questions an hour, and this page isn't part of it: fine to ask every minute.
+fn newest_version() -> Option<String> {
+    let out = Command::new("curl.exe")
+        .args(["-s", "-I", "-o", "NUL", "-w", "%{redirect_url}", "--max-time", "10", "-H", "User-Agent: velora"])
+        .arg(format!("https://github.com/{REPO}/releases/latest"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    version_in(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// "https://github.com/…/releases/tag/v2.1.7" -> "2.1.7"
+fn version_in(link: &str) -> Option<String> {
+    Some(link.trim().rsplit_once("/tag/v")?.1.to_string())
+}
+
 /// Starts the check in the background (so Velora opens at once) and tidies up after an old update.
 pub(crate) fn check_in_background() {
     std::thread::spawn(|| {
@@ -94,8 +112,17 @@ pub(crate) fn check_in_background() {
             }
         }
         crate::setup::remove_rusty(); // what the old name, Rusty Terminal, left behind
-        if let Ok(release) = latest() {
-            *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
+        // Then once a minute, so a Velora that stays open hears about a new version too. One notice for each version.
+        let mut told = env!("CARGO_PKG_VERSION").to_string();
+        loop {
+            if newest_version().is_some_and(|version| numbers(&version) > numbers(&told))
+                && let Ok(release) = latest()
+                && numbers(&release.version) > numbers(&told) // GitHub's list can be a minute behind: then the next time
+            {
+                told = release.version.clone();
+                *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(release);
+            }
+            std::thread::sleep(Duration::from_secs(60));
         }
     });
 }
@@ -409,5 +436,11 @@ mod tests {
         assert_eq!(release.history.iter().map(|(version, _)| version.as_str()).collect::<Vec<_>>(), ["2.0.0", "1.7.0"]);
         assert_eq!(parse(r#"[{"tag_name":"v1","assets":[]}]"#), None);
         assert_eq!(parse("[]"), None);
+    }
+
+    #[test]
+    fn reads_the_version_from_the_link() {
+        assert_eq!(version_in("https://github.com/a/b/releases/tag/v2.10.7\n").as_deref(), Some("2.10.7"));
+        assert_eq!(version_in(""), None); // no internet
     }
 }

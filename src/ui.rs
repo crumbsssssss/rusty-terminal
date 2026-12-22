@@ -174,14 +174,27 @@ pub(crate) fn window_background(theme: &str) {
     let _ = out.flush();
 }
 
+/// The same for text you select with Windows Terminal itself (Shift and drag): Velora's blue, or its own again
+/// (OSC 17 and 117). An older Windows Terminal doesn't know these and does nothing.
+pub(crate) fn selection_colour(theme: Option<&str>) {
+    use std::io::Write;
+    let code = match theme.map(|theme| selected_colours(theme).1) {
+        Some(Color::Rgb(r, g, b)) => format!("\x1b]17;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\"),
+        _ => "\x1b]117\x1b\\".to_string(),
+    };
+    let mut out = std::io::stdout();
+    let _ = out.write_all(code.as_bytes()).and_then(|_| out.flush());
+}
+
 // While Claude works: a spinner that grows and shrinks, and a changing verb, like Claude Code.
 // Claude Code's spinner on Windows. The "|" that seemed to come with it was the typing cursor
 // flashing during redraws (fixed in main.rs), not these shapes.
 const SPINNER: [char; 10] = ['·', '✢', '*', '✶', '✻', '✽', '✻', '✶', '*', '✢'];
 const SHIMMER: Color = Color::Rgb(245, 178, 150); // the lighter salmon that sweeps across the verb
 // Shown under the thinking line, one per question.
-const TIPS: [&str; 6] = [
-    "Press Esc to stop the answer",
+const TIPS: [&str; 7] = [
+    "Press Esc twice to stop the answer",
+    "You can run other commands while it works (in rust or python mode)",
     "Type usage to see your limits",
     "Type effort for harder or faster thinking",
     "Type note (text) to add an idea to your NOTES.md",
@@ -349,6 +362,8 @@ pub(crate) enum Click {
     File(String),     // a place in an error, like "src/main.rs:4:20": open it in VS Code
     AskAbout(String), // the "ask Claude" line under an error: Claude explains that error
     Mode,             // rust mode / claude mode: switch to the other one
+    ApprovalPage(usize), // another page of that card
+    Undo,             // the "Changed 2 files" line after an answer: takes that back
     Update,           // the "new version is out" notice: opens the update page
 }
 
@@ -462,7 +477,8 @@ impl App {
         let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows(&self.gpt).len() + 1);
         // Claude's question card: borders, the question, a gap, each choice (and its words), "something else", hints.
         // Claude's change card: borders, what, where, gap, the change, gap, question, 3 choices, gap, hints.
-        let approval_height = self.approval.as_ref().map_or(0, |a| 12 + a.preview().len());
+        let change = self.approval.as_mut().map(|a| a.show_page(frame.area().width.saturating_sub(6).max(10) as usize)).unwrap_or_default();
+        let approval_height = if self.approval.is_some() { 12 + change.len() } else { 0 };
         let question_height = self.question.as_ref().map_or(0, |card| {
             // 2 borders + question + gap + "something else" + gap + hints = 7, plus the choices, and the pages and a gap.
             7 + if card.pages.len() > 1 { 2 } else { 0 } + card.now().options.iter().map(|(_, about)| if about.is_empty() { 1 } else { 2 }).sum::<usize>()
@@ -530,6 +546,9 @@ impl App {
             if text.starts_with("  ↑ Velora v") {
                 click_rows.push((rows.len(), Click::Update));
             }
+            if text.starts_with("  ← Changed ") {
+                click_rows.push((rows.len(), Click::Undo));
+            }
             if let Some(command) = text.strip_prefix("> ") {
                 if !rows.is_empty() {
                     rows.push(Line::from("")); // a gap between one command and the next
@@ -588,7 +607,7 @@ impl App {
 
         // While Claude works: "✻ Pondering… (12s · ↓ 340 tokens)" and a tip under it, like Claude Code.
         if self.asking {
-            let elapsed = self.started.elapsed();
+            let elapsed = self.ai_started.elapsed();
             let frame_number = (elapsed.as_millis() / 180) as usize; // a new frame every 0.18 s
             let spin = SPINNER[frame_number % SPINNER.len()];
             // A new verb every 4 seconds; the number of past commands makes each question start differently.
@@ -716,7 +735,7 @@ impl App {
                 for (i, one) in pages.iter().enumerate() {
                     let text = format!("{} {} ", if one.answer.is_some() { "✓" } else { " " }, i + 1);
                     self.clickable.push((Rect { x: card.x + 2 + 4 * i as u16, y: card.y + 1, width: 4, height: 1 }.intersection(card), Click::QuestionPage(i)));
-                    spans.push(if i == *page { Span::from(text).fg(BLUE).bold().reversed() } else { Span::from(text).fg(DIM) });
+                    spans.push(if i == *page { Span::from(text).fg(BLUE).bold() } else { Span::from(text).fg(DIM) });
                 }
                 spans.push(Span::from(format!("  page {} of {}", page + 1, last + 1)).fg(DIM));
                 lines.extend([Line::from(spans), Line::from("")]);
@@ -750,8 +769,27 @@ impl App {
             let height = approval_height as u16;
             let card = Rect { y: popup.y + popup.height - question_height as u16 - height, height, ..popup };
             let (what, target) = approval.title();
-            let mut lines = vec![Line::from(format!(" {what}")).fg(TEXT).bold(), Line::from(format!(" {target}")).fg(DIM), Line::from("")];
-            lines.extend(approval.preview().into_iter().map(|(text, color)| Line::from(format!("   {text}")).fg(color)));
+            let mut title = vec![Span::from(format!(" {what}")).fg(TEXT).bold()];
+            if approval.pages > 1 {
+                // On the right: "1  2  3   page 1 of 3", at most 5 numbers around this page. Click one to go there.
+                let (page, count) = (approval.page, approval.pages);
+                let first = page.saturating_sub(2).min(count.saturating_sub(5));
+                let numbers: Vec<String> = (first..count.min(first + 5)).map(|i| format!(" {} ", i + 1)).collect();
+                let end = format!("  page {} of {count} ", page + 1);
+                let size = numbers.concat().len() + end.len();
+                let space = (card.width as usize).saturating_sub(2 + title[0].width() + size);
+                title.push(Span::from(" ".repeat(space)));
+                let mut x = card.x as usize + 1 + title[0].width() + space;
+                for (i, number) in (first..).zip(numbers) {
+                    let area = Rect { x: x as u16, y: card.y + 1, width: number.len() as u16, height: 1 };
+                    self.clickable.push((area.intersection(card), Click::ApprovalPage(i)));
+                    x += number.len();
+                    title.push(if i == page { Span::from(number).fg(BLUE).bold() } else { Span::from(number).fg(DIM) });
+                }
+                title.push(Span::from(end).fg(DIM));
+            }
+            let mut lines = vec![Line::from(title), Line::from(format!(" {target}")).fg(DIM), Line::from("")];
+            lines.extend(change.into_iter().map(|(text, color)| Line::from(format!("   {text}")).fg(color)));
             lines.extend([Line::from(""), Line::from(" Do you want to make this change?").fg(TEXT)]);
             for (i, label) in crate::approve::OPTIONS.iter().enumerate() {
                 let picked = i == approval.selected;
@@ -759,7 +797,7 @@ impl App {
                 let style = if picked { Style::new().fg(BLUE).bold() } else { Style::new().fg(TEXT) };
                 lines.push(Line::from(vec![Span::from(if picked { " ❯ " } else { "   " }).fg(BLUE), Span::styled(format!("{}. {label}", i + 1), style)]));
             }
-            lines.extend([Line::from(""), Line::from(" Enter to select · ↑/↓ to navigate · 1-3 to pick · Esc to say no").fg(DIM)]);
+            lines.extend([Line::from(""), Line::from(format!(" Enter to select · ↑/↓ to navigate · {}1-3 to pick · Esc to say no", if approval.pages > 1 { "←/→ other page · " } else { "" })).fg(DIM)]);
             let block = ratatui::widgets::Block::bordered()
                 .border_type(ratatui::widgets::BorderType::Rounded)
                 .border_style(Style::new().fg(DIM))
@@ -811,7 +849,7 @@ impl App {
         self.cursor_spot = (cursor_x.min(input.right().saturating_sub(1)), input.y + row.min(input.height.saturating_sub(1)));
         frame.set_cursor_position(self.cursor_spot);
 
-        // Mode line. Ctrl+C stops a running program.
+        // Mode line. Esc twice stops what is busy.
         let mut spans = vec![
             Span::from(format!("  ▸▸ {} mode", self.mode.name())).fg(match self.mode {
                 Mode::Rust | Mode::Codex => BLUE,
@@ -832,12 +870,15 @@ impl App {
             spans.push(Span::from(format!("  · {} is asking you something", self.asked.name())).fg(ACCENT));
         } else if self.picker.is_some() {
             spans.push(Span::from("  · ↑/↓ choose · Enter confirm · Esc cancel").fg(DIM));
-        } else if self.asking {
-            spans.push(Span::from(format!("  ● asking {}…", self.asked.name())).fg(ACCENT).bold());
-            spans.push(Span::from(" (Esc to stop)").fg(DIM));
-        } else if self.running.is_some() {
-            spans.push(Span::from("  ● running…").fg(ACCENT).bold());
-            spans.push(Span::from(" (type to send input · Ctrl+C to stop)").fg(DIM));
+        } else if self.asking || self.running.is_some() {
+            if self.asking {
+                spans.push(Span::from(format!("  ● asking {}…", self.asked.name())).fg(ACCENT).bold());
+            }
+            if self.running.is_some() {
+                spans.push(Span::from("  ● running…").fg(ACCENT).bold());
+            }
+            let input = if self.running.is_some() { "type to send input · " } else { "" };
+            spans.push(Span::from(format!(" ({input}Esc {} to stop)", if self.esc_once() { "again" } else { "twice" })).fg(DIM));
         } else if !list.is_empty() {
             spans.push(Span::from("  · ↑/↓ pick · Tab/Enter fill in · Esc close").fg(DIM));
         } else if self.mode.is_ai() {
@@ -1231,7 +1272,7 @@ mod tests {
         // Then Claude works, with its answer streaming in.
         app.picker = None;
         app.asking = true;
-        app.started = std::time::Instant::now() - std::time::Duration::from_secs(12);
+        app.ai_started = std::time::Instant::now() - std::time::Duration::from_secs(12);
         for json in [
             r#"{"type":"stream_event","event":{"type":"message_start","message":{}}}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"You typed `cargos`, with an extra **s**.\n\nThe tool is called "}}}"#,
@@ -1279,10 +1320,19 @@ mod tests {
             tool: "Write".into(),
             input: serde_json::json!({"file_path": "C:\\Users\\you\\rust-practice\\guessing-game\\src\\main.rs",
                 "content": "use std::io;\n\nfn main() {\n    println!(\"Guess the number!\");\n    let mut guess = String::new();\n    io::stdin().read_line(&mut guess).expect(\"Failed to read line\");\n    println!(\"You guessed: {guess}\");\n}"}),
-            selected: 0,
+            ..Default::default()
         });
         app.asking = true;
         save_preview(&mut app, "9-approve");
+        // A long command, with pages.
+        app.approval = Some(crate::approve::Approval {
+            tool: "PowerShell".into(),
+            input: serde_json::json!({"description": "List project files, Rust version and GPU model",
+                "command": "Get-ChildItem | Select-Object Mode,Name | Format-Table -HideTableHeaders; cargo --version; rustc -vV | Select-String host; ".repeat(12)}),
+            page: 1,
+            ..Default::default()
+        });
+        save_preview(&mut app, "9-approve-pages");
 
         // Your own theme: the colour list, and a project zipped to share.
         crate::mytheme::use_for_test([[255, 79, 163], [92, 225, 230], [255, 209, 234], [242, 242, 242], [138, 138, 168], [42, 33, 64], [155, 231, 255], [20, 15, 34], [255, 79, 163], [255, 255, 255]]);

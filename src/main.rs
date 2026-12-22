@@ -21,6 +21,7 @@ mod question;
 mod remote;
 mod setup;
 mod taskbar;
+mod undo;
 mod update;
 mod ui;
 
@@ -104,6 +105,16 @@ struct App {
     picker: Option<Picker>, // the model/effort picker, while it is open
     question: Option<question::Card>, // Claude's or Codex's question card, while it is open
     approval: Option<approve::Approval>, // Claude wants to change a file: the Yes/No card
+    approvals_waiting: Vec<approve::Approval>, // it asked more at once: these come after
+    undo: undo::Undo, // what the AIs changed in your files
+    question_waiting: Option<question::Card>, // its question came while you were typing
+    ai_running: Option<Running>, // Claude or Codex; `running` is your own command, next to it
+    ai_started: Instant,
+    ai_folder: std::path::PathBuf, // where it works, also after you go somewhere else with cd
+    ai_talks: bool,       // what is said now is a part of the answer
+    answer_end: usize,    // the line where the answer goes on
+    typed_at: Option<Instant>,
+    esc_at: Option<Instant>, // when Esc was pressed while something was busy: again stops it
     mode: Mode,
     python: bool,        // the language you're in: Python, or Rust (stays the same in claude and codex mode)
     python_session: Option<(std::path::PathBuf, Running)>, // the Python that runs your lines, while it waits, and which one it is
@@ -167,6 +178,16 @@ impl App {
             picker: None,
             question: None,
             approval: None,
+            approvals_waiting: Vec::new(),
+            undo: undo::Undo::default(),
+            question_waiting: None,
+            ai_running: None,
+            ai_started: Instant::now(),
+            ai_folder: std::path::PathBuf::new(),
+            ai_talks: false,
+            answer_end: 0,
+            typed_at: None,
+            esc_at: None,
             mode: Mode::Rust,
             python: false,
             python_session: None,
@@ -202,10 +223,52 @@ impl App {
 
     /// Adds one line to the screen.
     fn say(&mut self, text: &str, color: Color) {
-        self.lines.push((text.replace('\t', "    "), color));
+        let end = self.talk_end();
+        self.lines.insert(end, (text.replace('\t', "    "), color));
+        if self.ai_talks {
+            self.answer_end = end + 1;
+        }
         if self.lines.len() > 5000 {
             self.lines.drain(..1000); // keep memory small in very long sessions
+            self.answer_end = self.answer_end.saturating_sub(1000);
         }
+    }
+
+    /// Where the next line goes: at the end. But what Claude or Codex says stays together, above
+    /// the commands you ran while it was busy.
+    pub(crate) fn talk_end(&self) -> usize {
+        if self.ai_talks { self.answer_end.min(self.lines.len()) } else { self.lines.len() }
+    }
+
+    /// What `talk` says is a part of the AI's answer.
+    pub(crate) fn as_ai(&mut self, talk: impl FnOnce(&mut Self)) {
+        let before = std::mem::replace(&mut self.ai_talks, true);
+        talk(self);
+        self.ai_talks = before;
+    }
+
+    /// Are you typing right now? Then a card waits a second, so your next key doesn't answer it by accident.
+    pub(crate) fn typing(&self) -> bool {
+        self.typed_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+    }
+
+    /// Was Esc just pressed? Then once more stops what's busy.
+    pub(crate) fn esc_once(&self) -> bool {
+        self.esc_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1500))
+    }
+
+    /// Esc a second time: stops the running command, or else the AI.
+    fn stop_running(&mut self) {
+        if let Some(running) = &mut self.running {
+            running.stop();
+            return self.say("(stopped)", Color::LightRed);
+        }
+        if let Some(ai) = &mut self.ai_running {
+            ai.stop();
+        }
+        self.turn = None;
+        self.approvals_waiting.clear();
+        self.as_ai(|app| app.say("(interrupted)", Color::LightRed));
     }
 
     /// Puts a new text in the input box, with the cursor at its end.
@@ -234,6 +297,50 @@ impl App {
         }
     }
 
+    /// Reads what Claude or Codex sent, and notices when the answer is done.
+    fn show_answer(&mut self) {
+        let Some(ai) = &mut self.ai_running else { return };
+        let mut new_lines = Vec::new();
+        let exit_code = ai.poll(&mut new_lines);
+        for (line, color) in new_lines {
+            match self.asked {
+                ask::Ai::Codex if color == Color::Reset => self.codex_stream(&line),
+                ask::Ai::Codex => self.turn.iter_mut().for_each(|turn| turn.log = line.clone()), // its other lines are its own log
+                // Claude's normal output (not its errors) is stream-json: ask.rs reads it.
+                ask::Ai::Claude if color == Color::Reset => self.stream(&line),
+                ask::Ai::Claude => self.say(&line, color),
+            }
+        }
+        let Some(code) = exit_code else { return };
+        self.ai_running = None;
+        self.asking = false;
+        // What the answer used: tokens, money, and how full your limits are now.
+        let mut time = format!("* Worked for {:.1}s", self.ai_started.elapsed().as_secs_f32());
+        if let Some((tokens, usd)) = self.cost.take() {
+            time += &format!(" · {tokens} tokens");
+            if let Some(usd) = usd {
+                time += &format!(" · {}", ui::money(usd));
+            }
+        }
+        if let Some(limits) = self.limits.take() {
+            time += &format!(" · {limits}");
+        }
+        if code == 0 {
+            self.find_question(); // Claude asked you something: show it as a card
+            if self.typing() {
+                self.question_waiting = self.question.take();
+            }
+        }
+        self.say(&time, Color::DarkGray);
+        self.offer_undo();
+        if code != 0
+            && let Some(turn) = self.turn.take()
+            && !turn.done
+        {
+            self.say(&format!("x Codex stopped without an answer. {}", turn.log), ERROR);
+        }
+    }
+
     /// Shows new output from the running program, and notices when it ends.
     fn show_output(&mut self) {
         let Some(running) = &mut self.running else { return };
@@ -246,16 +353,7 @@ impl App {
             }
         }
         for (line, color) in new_lines {
-            // Claude's normal output (not its errors) is stream-json: ask.rs reads it.
-            if self.asking && self.asked == ask::Ai::Codex {
-                if color == Color::Reset {
-                    self.codex_stream(&line);
-                } else if let Some(turn) = &mut self.turn {
-                    turn.log = line; // its other lines are its own log
-                }
-            } else if self.asking && color == Color::Reset {
-                self.stream(&line);
-            } else if self.problems.add(&line) {
+            if self.problems.add(&line) {
                 self.say(&line, color);
             }
         }
@@ -269,37 +367,9 @@ impl App {
                 }
             }
             let problems = std::mem::take(&mut self.problems);
-            let was_asking = std::mem::take(&mut self.asking);
-            let verb = if was_asking { "Worked" } else { "Ran" };
-            let mut time = format!("* {verb} for {:.1}s", self.started.elapsed().as_secs_f32());
-            if was_asking {
-                // What the answer used: tokens, money, and how full your limits are now.
-                if let Some((tokens, usd)) = self.cost.take() {
-                    time += &format!(" · {tokens} tokens");
-                    if let Some(usd) = usd {
-                        time += &format!(" · {}", ui::money(usd));
-                    }
-                }
-                if let Some(limits) = self.limits.take() {
-                    time += &format!(" · {limits}");
-                }
-            }
+            self.say(&format!("* Ran for {:.1}s", self.started.elapsed().as_secs_f32()), Color::DarkGray);
             if code == 0 {
-                if was_asking {
-                    self.find_question(); // Claude asked you something: show it as a card
-                }
-                self.say(&time, Color::DarkGray);
                 return;
-            }
-            self.say(&time, Color::DarkGray);
-            if let Some(turn) = self.turn.take()
-                && was_asking
-                && !turn.done
-            {
-                self.say(&format!("x Codex stopped without an answer. {}", turn.log), ERROR);
-            }
-            if was_asking {
-                return; // Claude was stopped, or said what went wrong itself
             }
             // PowerShell didn't know the word: one short, friendly hint instead of its long error.
             if let Some(word) = problems.unknown {
@@ -317,6 +387,16 @@ impl App {
         let mut edge_set = Instant::now();
         loop {
             self.show_output();
+            self.as_ai(Self::show_answer);
+            if !self.typing() {
+                if self.approval.is_none() && !self.approvals_waiting.is_empty() {
+                    let next = self.approvals_waiting.remove(0);
+                    self.ask_permission(next);
+                }
+                if self.question_waiting.is_some() {
+                    self.question = self.question_waiting.take();
+                }
+            }
             if let Some(release) = update::take_newer() {
                 self.say(&format!("  ↑ Velora v{} is out. Type update, or click here, to get it.", release.version), crate::ui::BLUE);
             }
@@ -353,6 +433,7 @@ impl App {
             // change in any Velora window makes it do that), so set it again twice a second.
             if edge_set.elapsed() > Duration::from_millis(500) {
                 ui::window_background(&self.theme);
+                ui::selection_colour(Some(&self.theme));
                 edge_set = Instant::now();
             }
             execute!(io::stdout(), EndSynchronizedUpdate)?;
@@ -390,25 +471,29 @@ impl App {
                 self.copy(&drag.text);
                 continue;
             }
-            // Claude's Yes/No card for a change takes every key while it is open (Ctrl+C says no).
-            if self.approval.is_some() {
-                self.approval_key(if ctrl && key.code == KeyCode::Char('c') { KeyCode::Esc } else { key.code });
+            // Ctrl+C only copies what you selected. It never stops or closes anything: that's Esc, twice.
+            if ctrl && key.code == KeyCode::Char('c') && !self.input_selected {
                 continue;
             }
-            // Claude's question card takes every key while it is open (Ctrl+C closes it, like Esc).
+            // Claude's Yes/No card for a change takes every key while it is open.
+            if self.approval.is_some() {
+                self.approval_key(key.code);
+                continue;
+            }
+            // Claude's question card takes every key while it is open.
             if self.question.is_some() {
                 self.question_key(match key.code {
-                    KeyCode::Char('c') if ctrl => KeyCode::Esc,
                     KeyCode::Char(_) if ctrl && !key.modifiers.contains(KeyModifiers::ALT) => KeyCode::Null, // not a letter of your answer
                     code => code,
                 });
                 continue;
             }
-            // The model/effort picker takes every key while it is open (Ctrl+C cancels it, like Esc).
+            // The model/effort picker takes every key while it is open.
             if self.picker.is_some() {
-                self.picker_key(if ctrl && key.code == KeyCode::Char('c') { KeyCode::Esc } else { key.code });
+                self.picker_key(key.code);
                 continue;
             }
+            self.typed_at = Some(Instant::now());
             // Ctrl+R searches the commands you typed before, newest first, like in PowerShell.
             if ctrl && key.code == KeyCode::Char('r') {
                 match &mut self.search {
@@ -478,21 +563,15 @@ impl App {
             // (dir on its own shows your files, so Enter doesn't make it Python's dir( .)
             let fills = |name: &str| name != typed && !(typed == "dir" && key.code == KeyCode::Enter) && (key.code == KeyCode::Tab || name.starts_with(typed.as_str()));
             match key.code {
-                // Ctrl+C stops the running program. It never closes Velora: that's what exit is for.
-                KeyCode::Char('c') if ctrl => {
-                    if let Some(running) = &mut self.running {
-                        running.stop();
-                        self.turn = None;
-                        self.say("(stopped)", Color::LightRed);
+                // Esc clears the input. Twice stops what's busy.
+                KeyCode::Esc if self.running.is_some() || self.asking => {
+                    if self.esc_once() {
+                        self.esc_at = None;
+                        self.stop_running();
+                    } else {
+                        self.esc_at = Some(Instant::now());
+                        self.set_input(String::new());
                     }
-                }
-                // Esc stops Claude while it answers, like in Claude Code; otherwise it clears the input.
-                KeyCode::Esc if self.asking => {
-                    if let Some(running) = &mut self.running {
-                        running.stop();
-                    }
-                    self.turn = None;
-                    self.say("(interrupted)", Color::LightRed);
                 }
                 KeyCode::Esc => self.set_input(String::new()),
                 // Shift+Tab: rust mode, claude mode, codex mode (the ones you have).
@@ -515,7 +594,8 @@ impl App {
                     self.history_pos += 1;
                     self.set_input(self.history.get(self.history_pos).cloned().unwrap_or_default());
                 }
-                KeyCode::Enter if self.asking => {} // Claude is still answering: your text waits in the box
+                // Still answering, and in its mode this is the next question: your text waits in the box.
+                KeyCode::Enter if self.asking && self.mode.is_ai() && self.running.is_none() => {}
                 KeyCode::Enter => {
                     let line = std::mem::take(&mut self.input);
                     self.cursor = 0;
@@ -523,7 +603,7 @@ impl App {
                     // While a program runs, what you type is its input (e.g. a guess in the guessing game).
                     if let Some(running) = &mut self.running {
                         if line.starts_with('/') {
-                            self.say("A program is still running. Wait for it, or press Ctrl+C to stop it.", Color::LightRed);
+                            self.say("A program is still running. Wait for it, or press Esc twice to stop it.", Color::LightRed);
                         } else {
                             running.send_line(&line);
                             self.say(&line, Color::Gray);
@@ -537,8 +617,9 @@ impl App {
                     self.history_pos = self.history.len();
                     self.say(&format!("> {line}"), Color::White);
                     self.started = Instant::now();
-                    // In claude and codex mode every line is a question; in rust and python mode it's a command.
-                    let action = if self.mode.is_ai() { commands::Action::Ask(None, line.trim().to_string()) } else { self.read(&line) };
+                    self.undo.you_ran_something();
+                    // In claude and codex mode every line is a question (but undo and redo); in rust and python mode it's a command.
+                    let action = if self.mode.is_ai() && !["undo", "redo"].contains(&line.trim()) { commands::Action::Ask(None, line.trim().to_string()) } else { self.read(&line) };
                     if self.handle(action, terminal)? {
                         return Ok(());
                     }
@@ -740,9 +821,16 @@ impl App {
                     Click::Mode => {} // a card is open: answer it first
                     Click::Command(command) => self.set_input(command),
                     Click::Update => self.run_next = Some("update".into()),
-                    Click::AskAbout(_) if self.running.is_some() => {
-                        self.say("Wait for the running command to finish (or Ctrl+C), then click again.", Color::LightRed)
+                    Click::Undo => {
+                        self.say("> undo", Color::White);
+                        self.undo(true);
                     }
+                    Click::ApprovalPage(i) => {
+                        if let Some(approval) = &mut self.approval {
+                            approval.page = i;
+                        }
+                    }
+                    Click::AskAbout(_) if self.asking => _ = self.ai_busy(),
                     Click::AskAbout(error) => {
                         self.say("> ask about this error", Color::White);
                         self.ask_either(&format!("{}\n\n{error}", ABOUT_ERROR.replace("Rust", self.language())));
@@ -946,12 +1034,11 @@ fn main() -> io::Result<()> {
     let result = app.run(&mut terminal);
     taskbar::restore();
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture)?;
-    ui::window_background("default"); // give the window its own colour back
+    ui::window_background("default"); // give the window its own colours back
+    ui::selection_colour(None);
     ratatui::restore();
     // Don't leave a program running in the background after the app closes.
-    if let Some(running) = &mut app.running {
-        running.stop();
-    }
+    app.running.iter_mut().chain(&mut app.ai_running).for_each(|running| running.stop());
     // After an update, start the new version in this same window.
     if let Some(new_velora) = update::restart_wanted() {
         let status = Command::new(new_velora).status()?;
@@ -963,6 +1050,28 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_stays_together_next_to_your_commands() {
+        let mut app = App::new();
+        app.lines.clear();
+        app.say("> ask hi", Color::White);
+        app.start_answer(ask::Ai::Claude, "C:\\x".into());
+        app.as_ai(|app| app.add_answer("Use a "));
+        app.say("> cargo run", Color::White);
+        app.say("Hello!", Color::Reset);
+        app.as_ai(|app| app.add_answer("Vec.\nIt grows.\n❓ Shall we?\n1. Yes\n2. No"));
+        app.say("Bye!", Color::Reset);
+        app.as_ai(App::find_question);
+        app.as_ai(|app| app.say("* Worked", Color::DarkGray));
+        let said: Vec<&str> = app.lines.iter().map(|(line, _)| line.as_str()).collect();
+        assert_eq!(said, ["> ask hi", "Use a Vec.", "It grows.", "* Worked", "> cargo run", "Hello!", "Bye!"]);
+        assert!(app.question.is_some());
+        // A card for a change waits while you type: your next key was not meant for it.
+        app.typed_at = Some(Instant::now());
+        app.ask_permission(approve::Approval::default());
+        assert!(app.approval.is_none() && app.approvals_waiting.len() == 1);
+    }
 
     #[test]
     fn searches_history_newest_first() {
@@ -1022,7 +1131,7 @@ mod tests {
         let names = |input| completions(input, false).iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
         assert_eq!(names("cla"), ["claude", "claudemode"]);
         assert_eq!(names("/cla"), ["claude", "claudemode"]); // a "/" is ignored
-        assert_eq!(names("re"), ["remote", "release", "remove"]);
+        assert_eq!(names("re"), ["remote", "release", "remove", "redo"]);
         assert_eq!(names("no"), ["notes", "note"]);
         // More than one word: the whole text is matched.
         assert_eq!(names("cargo b"), ["cargo build", "cargo build --release", "cargo bench"]);

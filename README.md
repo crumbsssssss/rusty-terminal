@@ -26,6 +26,7 @@ The setup page installs Velora, makes a desktop shortcut and checks for Rust and
 - 16 themes (`theme`), one with your own colours; the desktop and taskbar icon follow the theme
 - `logo PICTURE` puts your own picture as the logo
 - Shift+Tab (or a click on the mode) goes through rust mode, python mode, claude mode and codex mode (only the ones you have). In claude and codex mode you just type to talk
+- Claude and Codex ask before they change a file or run a command, and `undo` takes the change back (`redo` makes it again). You can run other commands while they work; Esc twice stops them
 - Ctrl+R history search, a first-time guide (`guide`), `changelog` and `credits`
 
 Type `help` inside Velora for every command.

@@ -646,7 +646,7 @@ fn detail(entry: &Entry, scan: Option<&Result<Unpacked, String>>) -> (Vec<Line<'
 impl App {
     /// The community pages, over the whole window, until you close them or took something from them.
     pub(crate) fn open_community(&mut self, terminal: &mut DefaultTerminal, tab: Tab) -> io::Result<()> {
-        if self.busy() {
+        if self.busy() || self.ai_busy() {
             return Ok(());
         }
         terminal.clear()?; // the logo is a picture, which only a clear takes away

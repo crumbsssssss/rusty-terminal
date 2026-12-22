@@ -486,12 +486,13 @@ impl App {
     pub(crate) fn settings_note(&self, who: Ai) -> (String, Vec<String>) {
         let settings = self.settings(who);
         let changed = changes(&std::fs::read_to_string(told_path(who)).unwrap_or_default(), &settings);
-        (settings_text(&settings, &changed), changed)
+        (settings_text(&settings, &changed) + &self.undo.news, changed)
     }
 
     /// The question is on its way: remember what this AI knows now, and show what it was told is new.
     pub(crate) fn told_settings(&mut self, who: Ai, changed: &[String]) {
         let _ = std::fs::write(told_path(who), self.settings(who).join("\n"));
+        self.undo.news.clear();
         if !changed.is_empty() {
             self.say(&format!("{} was told: {}.", who.name(), changed.join(", ")), ACCENT);
         }
@@ -520,7 +521,7 @@ impl App {
     pub(crate) fn ask_either(&mut self, question: &str) {
         if !self.can_pick_who() {
             self.ask(question);
-        } else if !self.busy() {
+        } else if !self.ai_busy() {
             self.open_list(Pick::Who, Some(question.to_string()));
         }
     }
@@ -553,7 +554,7 @@ impl App {
 
     /// Runs `claude -p` in the background, in the project folder; its answer streams into the output.
     pub(crate) fn ask_claude(&mut self, question: &str) {
-        if self.busy() {
+        if self.ai_busy() {
             return;
         }
         // Fable can still be the saved model from before, on a bigger plan.
@@ -601,9 +602,9 @@ impl App {
                 running.send_line(r#"{"type":"control_request","request_id":"hello","request":{"subtype":"initialize"}}"#);
                 let message = serde_json::json!({"type": "user", "message": {"role": "user", "content": prompt}});
                 running.send_line(&message.to_string());
-                self.running = Some(running);
+                self.ai_running = Some(running);
                 self.told_settings(Ai::Claude, &changed);
-                self.start_answer(Ai::Claude);
+                self.start_answer(Ai::Claude, folder.clone());
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.say(
                 "Claude Code isn't installed (no `claude` command found). Get it from https://claude.com/claude-code",
@@ -621,14 +622,20 @@ impl App {
             let request = &json["request"];
             return self.ask_permission(crate::approve::Approval {
                 id: json["request_id"].as_str().unwrap_or("").into(),
+                call: request["tool_use_id"].as_str().unwrap_or("").into(),
                 tool: request["tool_name"].as_str().unwrap_or("").into(),
                 input: request["input"].clone(),
-                selected: 0,
+                ..Default::default()
             });
+        }
+        // A command is done: see what it changed, before you change something yourself.
+        if json["type"] == "user" {
+            let results = json["message"]["content"].as_array().into_iter().flatten().filter_map(|part| part["tool_use_id"].as_str());
+            results.for_each(|call| self.undo.command_done(call));
         }
         // The answer is done: close Claude's input so it ends.
         if json["type"] == "result"
-            && let Some(running) = &mut self.running
+            && let Some(running) = &mut self.ai_running
         {
             running.close_input();
         }
@@ -674,7 +681,8 @@ impl App {
     pub(crate) fn add_answer(&mut self, text: &str) {
         for (i, piece) in text.split('\n').enumerate() {
             let piece = piece.replace('\t', "    ");
-            match self.lines.last_mut() {
+            let last = self.talk_end().checked_sub(1);
+            match last.and_then(|last| self.lines.get_mut(last)) {
                 Some((line, color)) if i == 0 && self.answer_open && *color == ANSWER => line.push_str(&piece),
                 _ => self.say(&piece, ANSWER),
             }

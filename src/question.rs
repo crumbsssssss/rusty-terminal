@@ -84,13 +84,16 @@ fn find_last(lines: &[&str]) -> Option<(usize, Question)> {
 impl App {
     /// After an answer: if it ends with a question, take it off the screen and show the card instead.
     pub(crate) fn find_question(&mut self) {
-        let first = self.lines.iter().rposition(|(_, color)| *color != ANSWER).map_or(0, |i| i + 1);
-        let answer: Vec<&str> = self.lines[first..].iter().map(|(line, _)| line.as_str()).collect();
+        let end = self.talk_end();
+        let first = self.lines[..end].iter().rposition(|(_, color)| *color != ANSWER).map_or(0, |i| i + 1);
+        let answer: Vec<&str> = self.lines[first..end].iter().map(|(line, _)| line.as_str()).collect();
         if let Some((start, card)) = find(&answer) {
-            self.lines.truncate(first + start);
-            while self.lines.last().is_some_and(|(line, color)| *color == ANSWER && line.trim().is_empty()) {
-                self.lines.pop();
+            let mut keep = first + start;
+            while keep > first && self.lines[keep - 1].0.trim().is_empty() {
+                keep -= 1;
             }
+            self.lines.drain(keep..end);
+            self.answer_end = keep;
             self.question = Some(card);
         }
     }

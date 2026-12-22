@@ -239,7 +239,7 @@ impl App {
 
     /// Asks Codex in the background; its answer streams into the output, like Claude's.
     pub(crate) fn ask_codex(&mut self, question: &str) {
-        if self.busy() {
+        if self.ai_busy() {
             return;
         }
         let (Some(program), Some(model)) = (program(), self.gpt_model()) else {
@@ -269,16 +269,16 @@ impl App {
             Ok(mut running) => {
                 hello().into_iter().chain([turn.open_chat()]).for_each(|message| running.send_line(&message.to_string()));
                 self.turn = Some(turn);
-                self.running = Some(running);
+                self.ai_running = Some(running);
                 self.told_settings(Ai::Codex, &changed);
-                self.start_answer(Ai::Codex);
+                self.start_answer(Ai::Codex, folder);
             }
             Err(e) => self.say(&format!("Could not start Codex: {e}"), Color::LightRed),
         }
     }
 
     fn tell_codex(&mut self, message: Value) {
-        if let Some(running) = &mut self.running {
+        if let Some(running) = &mut self.ai_running {
             running.send_line(&message.to_string());
         }
     }
@@ -290,7 +290,7 @@ impl App {
         let text = why.as_str().unwrap_or("Codex stopped with an error.");
         let inner = serde_json::from_str::<Value>(text).ok().and_then(|json| json["error"]["message"].as_str().or(json["detail"].as_str()).map(str::to_string));
         self.say(inner.as_deref().unwrap_or(text), Color::LightRed);
-        if let Some(running) = &mut self.running {
+        if let Some(running) = &mut self.ai_running {
             running.close_input();
         }
     }
@@ -321,7 +321,7 @@ impl App {
                         let _ = std::fs::write(usage_path(), &limits);
                         self.limits = Some(limits);
                     }
-                    if let Some(running) = &mut self.running {
+                    if let Some(running) = &mut self.ai_running {
                         running.close_input();
                     }
                 }
@@ -341,6 +341,7 @@ impl App {
                 turn.changes.retain(|(old, _)| *old != id);
                 turn.changes.push((id, params["item"]["changes"].clone()));
             }
+            "item/completed" if params["item"]["type"] == "commandExecution" => self.undo.command_done(params["item"]["id"].as_str().unwrap_or("")),
             "item/started" if params["item"]["type"] == "agentMessage" => {
                 self.tokens.next_message();
                 self.answer_open = false; // a new message starts on a new line
@@ -363,11 +364,11 @@ impl App {
             }
             "item/fileChange/requestApproval" => {
                 let changes = turn.changes.iter().find(|(id, _)| params["itemId"] == id.as_str()).map(|(_, changes)| changes.clone()).unwrap_or_default();
-                self.ask_permission(crate::approve::Approval { id: json["id"].to_string(), tool: "FileChange".into(), input: json!({"changes": changes}), selected: 0 });
+                self.ask_permission(crate::approve::Approval { id: json["id"].to_string(), tool: "FileChange".into(), input: json!({"changes": changes}), ..Default::default() });
             }
             "item/commandExecution/requestApproval" => {
                 let input = json!({"command": params["command"], "description": params["reason"]});
-                self.ask_permission(crate::approve::Approval { id: json["id"].to_string(), tool: "PowerShell".into(), input, selected: 0 });
+                self.ask_permission(crate::approve::Approval { id: json["id"].to_string(), call: params["itemId"].as_str().unwrap_or("").into(), tool: "PowerShell".into(), input, ..Default::default() });
             }
             // Codex wants something Velora has no card for: say so, so it goes on without it.
             _ if json["id"] != Value::Null => {
@@ -383,7 +384,7 @@ impl App {
 
     /// Codex mode's full program: Codex itself takes over this window until you type /quit in it.
     pub(crate) fn open_codex(&mut self, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
-        if self.busy() {
+        if self.busy() || self.ai_busy() {
             return Ok(());
         }
         let Some(program) = program() else { return Ok(()) };
@@ -396,13 +397,16 @@ impl App {
     }
 
     /// Gets the screen ready for a new answer.
-    pub(crate) fn start_answer(&mut self, who: Ai) {
+    pub(crate) fn start_answer(&mut self, who: Ai, folder: PathBuf) {
         self.asked = who;
+        self.ai_folder = folder;
+        self.answer_end = self.lines.len();
         self.allow_changes = false;
+        self.approvals_waiting.clear();
         self.asking = true; // ui.rs shows the "* Thinking…" line until the answer is done
         self.answer_open = false;
         self.tokens = TokenCount::default();
-        self.started = Instant::now(); // don't count the time spent in the picker
+        self.ai_started = Instant::now(); // don't count the time spent in the picker
     }
 }
 
@@ -441,9 +445,9 @@ mod tests {
         let mut app = app();
         app.codex_stream(r#"{"method":"item/started","params":{"item":{"type":"fileChange","id":"c1","changes":[{"path":"C:\\x\\src\\main.rs","kind":{"type":"add"},"diff":"fn main() {}\n"}]}}}"#);
         app.codex_stream(r#"{"id":0,"method":"item/fileChange/requestApproval","params":{"itemId":"c1"}}"#);
-        let card = app.approval.as_ref().unwrap();
+        let card = app.approval.as_mut().unwrap();
         assert_eq!(card.title(), ("Create file".to_string(), "C:\\x\\src\\main.rs".to_string()));
-        assert_eq!(card.preview()[0].0, "+ fn main() {}");
+        assert_eq!(card.show_page(80)[0].0, "+ fn main() {}");
         assert_eq!(reply(&card.id, true), r#"{"id":0,"result":{"decision":"accept"}}"#);
         assert_eq!(reply("\"a\"", false), r#"{"id":"a","result":{"decision":"decline"}}"#);
     }

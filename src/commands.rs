@@ -106,6 +106,8 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("credits", "", "Who made Velora Terminal"),
     ("update", "", "Get the newest version of Velora"),
     ("guide", "", "Show the first-time guide again"),
+    ("undo", "", "Take back what Claude or Codex changed in your files"),
+    ("redo", "", "Make that change again after undo"),
     ("why", "", "Explains your last error simply, without fixing it for you"),
     ("newchat", "", "Start a new chat (it forgets the old one)"),
     ("ultracode", "on/off", "Turn Ultracode on or off"),
@@ -283,6 +285,7 @@ pub(crate) const HELP: &[&str] = &[
     "  ask QUESTION      ask Claude or ChatGPT; it sees your screen, files and notes",
     "  askclaude  askcodex   the same, but you choose who answers",
     "  why               explains your last error in simple words (you fix it)",
+    "  undo  redo        take back what the AI changed in your files, or change it again",
     "  newchat           start a new chat (it forgets the old one)",
     "  usage             how much of your limits you used",
     "  model  effort     pick the model, or how hard it thinks",
@@ -315,6 +318,7 @@ pub(crate) const HELP: &[&str] = &[
     "  Shift+Tab         the next mode: rust, python, claude or codex (the ones you have)",
     "  drag the mouse    select text; then Ctrl+C copies it (Ctrl+V pastes)",
     "  Ctrl+A            select what you typed (type to replace it, Ctrl+C to copy it)",
+    "  Esc twice         stop the running command, or else the AI",
     "  Esc               stop an answer",
 ];
 
@@ -330,6 +334,8 @@ pub(crate) enum Action {
     Share,
     GitHub,
     Why,
+    /// undo (true) / redo (false): what the AIs changed in your files.
+    Undo(bool),
     Guide,
     Changelog,
     Update,
@@ -402,6 +408,8 @@ pub(crate) fn parse(input: &str) -> Action {
         "usage" => return Action::Limits,
         "newchat" => return Action::NewChat,
         "why" => return Action::Why,
+        "undo" => return Action::Undo(true),
+        "redo" => return Action::Undo(false),
         "guide" => return Action::Guide,
         "changelog" => return Action::Changelog,
         "credits" => return Action::Credits,
@@ -520,7 +528,7 @@ const CLAUDE_COMMANDS: &[&str] = &["claude", "claudemode", "remote", "askclaude"
 /// Commands that need Codex.
 const CODEX_COMMANDS: &[&str] = &["codex", "askcodex"];
 /// Commands that need one of them.
-const AI_COMMANDS: &[&str] = &["ask", "model", "effort", "usage", "why", "newchat", "fastmode"];
+const AI_COMMANDS: &[&str] = &["ask", "model", "effort", "usage", "why", "undo", "redo", "newchat", "fastmode"];
 
 /// Should this command be shown? (Claude's only with Claude, ChatGPT's only with Codex.)
 pub(crate) fn shown(name: &str) -> bool {
@@ -594,7 +602,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 42] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 43] = [
+    ("2.1.5", &["undo takes back what Claude or Codex changed in your files, and redo changes it again", "The card where they ask for a change has pages, so you can read all of it before you say yes", "You can run other commands while Claude or Codex works", "Esc twice stops a command or an answer. Ctrl+C only copies now, it never stops anything", "Text you select with Shift is blue too"]),
     ("2.1.4", &["Paste a whole Python program in python mode and press Enter: it keeps its lines and runs", "Code you paste into a question for Claude or Codex keeps its lines too", "ChatGPT has its own effort: type effort and pick ChatGPT effort, under max", "Text you select turns blue", "The claude theme is now called default"]),
     ("2.1.3", &["Codex has its own blue: the whole screen changes colour in codex mode and while Codex answers", "Claude and Codex know your mode, model, effort, theme and Remote Control by themselves, and hear about it when you change one", "Their questions can have pages: go through them with the left and right arrows, and type your own answer right on the card", "community says which language each thing is for: Rust, Python or any", "Every red error has \"Ask AI about this\" under it, also cd and Python ones. It lets you pick Claude or Codex, and so does why", "cd knows $HOME, %USERPROFILE% and /d, and cd downloads works from anywhere"]),
     ("2.1.2", &["ask lets you pick who answers, Claude Code or Codex, when you have both"]),
@@ -663,7 +672,10 @@ impl App {
                 .filter(|line| shown(line.split_whitespace().next().unwrap_or("")))
                 .for_each(|line| self.say(&fill_in(line), if line.starts_with("  ") { BLUE } else { TEXT }));
             }
-            Action::Clear => self.lines.clear(),
+            Action::Clear => {
+                self.lines.clear();
+                (self.answer_end, self.answer_open) = (0, false);
+            }
             Action::Rust if self.mode == crate::Mode::Rust => self.say("You're already in rust mode.", ACCENT),
             Action::Rust => {
                 self.set_mode(crate::Mode::Rust);
@@ -699,6 +711,7 @@ impl App {
             Action::Scan(file) => self.scan_file(Path::new(&file)),
             // why: a fixed question about the error on screen (it sees the last 100 lines).
             Action::Why => self.ask_either(WHY),
+            Action::Undo(back) => self.undo(back),
             Action::Guide => self.guide(),
             Action::Changelog => {
                 self.say("What's new in Velora Terminal (newest first):", ACCENT);
@@ -708,7 +721,7 @@ impl App {
                 }
             }
             Action::Update => {
-                if self.busy() {
+                if self.busy() || self.ai_busy() {
                     return Ok(false);
                 }
                 match crate::update::latest() {
@@ -786,6 +799,7 @@ impl App {
                     Err(e) => self.say(&format!("x Could not open the link: {e}"), ERROR),
                 }
             }
+            Action::NewChat if self.ai_busy() => {}
             Action::NewChat => {
                 let _ = std::fs::remove_file(crate::ask::chat_path());
                 let _ = std::fs::remove_file(crate::codex::chat_path());
@@ -883,9 +897,17 @@ impl App {
     /// Only one program at a time, so it is clear where typed lines and output belong.
     pub(crate) fn busy(&mut self) -> bool {
         if self.running.is_some() {
-            self.say("A program is still running. Wait for it, or press Ctrl+C to stop it.", Color::LightRed);
+            self.say("A program is still running. Wait for it, or press Esc twice to stop it.", Color::LightRed);
         }
         self.running.is_some()
+    }
+
+    /// The same for Claude or Codex, which can work next to your commands. Says so if it's busy.
+    pub(crate) fn ai_busy(&mut self) -> bool {
+        if self.asking {
+            self.say(&format!("{} is still answering. Wait for it, or press Esc twice to stop it.", self.asked.name()), Color::LightRed);
+        }
+        self.asking
     }
 
     /// notes: opens NOTES.md (made from a small template if missing) in Windows Notepad.
@@ -1001,7 +1023,7 @@ impl App {
 
     fn open_claude(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
         // Claude takes over the whole window, so a running program's output would get mixed in.
-        if self.busy() {
+        if self.busy() || self.ai_busy() {
             return Ok(());
         }
         let note = self.save_log(Ai::Claude, "velora or /velora (or /exit)")?;
@@ -1041,7 +1063,8 @@ impl App {
     /// appears, and then brings Velora's screen back.
     pub(crate) fn take_over(&mut self, terminal: &mut DefaultTerminal, name: &str, intro: &str, flag: Option<&Path>, start: impl FnOnce() -> io::Result<std::process::Child>) -> io::Result<()> {
         let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
-        crate::ui::window_background("default"); // it uses the window's own colours
+        crate::ui::window_background("default");
+        crate::ui::selection_colour(None); // it uses the window's own colours
         ratatui::restore();
         // It switches the window's keyboard into special modes; save them so we can put them back.
         let input_mode = console_input_mode();

@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::{App, Mode};
-use crate::ask::{Ai, EFFORTS, Pick, any_ai};
+use crate::ask::{Ai, Pick, any_ai};
 use crate::question::Card;
 
 // The colours, picked from Claude Code's screen. Change them here to restyle the whole app.
@@ -21,14 +21,14 @@ pub const ERROR: Color = Color::Rgb(255, 107, 107); // errors: red bar and red t
 const GREY: Color = Color::Rgb(85, 85, 85); // a model your plan can't use
 pub(crate) const DIM: Color = Color::Rgb(136, 136, 136); // paths, hints, descriptions, "└"
 const COMMAND_BG: Color = Color::Rgb(55, 55, 55); // the gray band behind commands the user ran
-const SELECTED: Color = Color::Rgb(38, 79, 120); // behind the input after Ctrl+A
+const ON_BLUE: Color = Color::Rgb(18, 18, 28); // selected text: dark letters on BLUE
 const CODE: Color = Color::Rgb(140, 150, 205); // code blocks in Claude's answers
 // Not shown as is: marks output lines that are Claude's answer (askclaude), which get Claude's look.
 pub const ANSWER: Color = Color::Rgb(221, 221, 221);
 
 /// The themes, as (name, what it looks like). `theme NAME` picks one.
 pub(crate) const THEMES: [(&str, &str); 16] = [
-    ("claude", "Claude Code's colours (the default)"),
+    ("default", "Velora's own colours"),
     ("rust", "warm rusty orange"),
     ("ocean", "cool blues and teal"),
     ("light", "dark text on a light background"),
@@ -77,6 +77,7 @@ pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
             COMMAND_BG => slot(5),
             CODE => slot(6),
             Color::Reset if background => slot(7),
+            ON_BLUE => slot(7),
             Color::Reset => slot(3),
             _ => color,
         };
@@ -92,6 +93,7 @@ pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
             COMMAND_BG => pick(5),
             CODE => pick(6),
             Color::Reset if background => pick(7),
+            ON_BLUE => pick(7),
             Color::Reset => pick(3),
             _ => color, // errors stay red in every theme
         };
@@ -119,7 +121,7 @@ pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
         ("dark", DIM) | ("dark", Color::DarkGray) => rgb(130, 130, 130),
         ("dark", COMMAND_BG) => rgb(38, 38, 38),
         ("dark", CODE) => rgb(210, 210, 210),
-        ("dark", SELECTED) => rgb(90, 90, 90),
+        ("light", ON_BLUE) => rgb(250, 250, 246),
         ("light", Color::Reset) if background => rgb(250, 250, 246),
         ("light", Color::Reset) | ("light", TEXT) | ("light", ANSWER) | ("light", Color::White) => rgb(30, 30, 30),
         ("light", ACCENT) => rgb(186, 84, 50),
@@ -144,9 +146,14 @@ fn codex_blue(frame: &mut Frame) {
     }
 }
 
+/// The colours of text you select, in this theme: (letters, behind them).
+pub(crate) fn selected_colours(theme: &str) -> (Color, Color) {
+    (themed(theme, ON_BLUE, false), themed(theme, BLUE, false))
+}
+
 /// Last of all, the theme recolours every cell of the finished screen.
 pub(crate) fn paint(theme: &str, frame: &mut Frame) {
-    if theme != "claude" {
+    if theme != "default" {
         for cell in frame.buffer_mut().content.iter_mut() {
             cell.fg = themed(theme, cell.fg, false);
             cell.bg = themed(theme, cell.bg, true);
@@ -196,6 +203,20 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         return vec![String::new()];
     }
     chars.chunks(width).map(|piece| piece.iter().collect()).collect()
+}
+
+/// The rows the input takes on screen: where each one starts (counted in letters), and its text. Pasted code has
+/// its own lines, and long ones go on in the next row. A full row gets an empty one after it, for the cursor.
+pub(crate) fn input_rows(text: &str, width: usize) -> Vec<(usize, String)> {
+    let (mut rows, mut start) = (Vec::new(), 0);
+    for line in text.split('\n') {
+        let letters: Vec<char> = line.chars().collect();
+        for row in 0..=letters.len() / width {
+            rows.push((start + row * width, letters.iter().skip(row * width).take(width).collect()));
+        }
+        start += letters.len() + 1; // and the new line itself
+    }
+    rows
 }
 
 /// Dollars without extra zeros: $0, $1.5, $12.34. Under a cent it shows more, like $0.0033.
@@ -438,7 +459,7 @@ impl App {
         let list = self.suggestions();
         let list_height = list.len().min(LIST_ROWS);
         // The model/effort picker: a title row and one row per choice.
-        let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows().len() + 1);
+        let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows(&self.gpt).len() + 1);
         // Claude's question card: borders, the question, a gap, each choice (and its words), "something else", hints.
         // Claude's change card: borders, what, where, gap, the change, gap, question, 3 choices, gap, hints.
         let approval_height = self.approval.as_ref().map_or(0, |a| 12 + a.preview().len());
@@ -450,9 +471,10 @@ impl App {
         let header_height = if frame.area().height >= 16 { 4 } else { 0 };
         // Long input wraps onto more rows (up to 8, then it scrolls), so you always see what you type.
         let text_width = frame.area().width.saturating_sub(2).max(1) as usize; // "› " takes 2 columns
-        let letters: Vec<char> = self.input.chars().collect();
-        let input_rows = if self.search.is_some() { 1 } else { (letters.len() / text_width + 1).min(8) };
-        let first_row = (self.cursor / text_width + 1).saturating_sub(input_rows); // keep the cursor's row in view
+        let typed_rows = input_rows(&self.input, text_width);
+        let cursor_row = typed_rows.iter().rposition(|(start, _)| *start <= self.cursor).unwrap_or(0);
+        let input_rows = if self.search.is_some() { 1 } else { typed_rows.len().min(8) };
+        let first_row = (cursor_row + 1).saturating_sub(input_rows); // keep the cursor's row in view
         self.input_wrap = (first_row, text_width);
         let [header, output, popup, rule_top, input, rule_bottom, mode] = Layout::vertical([
             Length(header_height),
@@ -514,7 +536,15 @@ impl App {
                 }
                 click_rows.push((rows.len(), Click::Command(command.to_string())));
                 let style = Style::new().fg(Color::White).bg(COMMAND_BG).bold();
-                push_wrapped(&mut rows, command, width, Span::styled("› ", style), "  ", style, (0, style));
+                // Pasted code has more lines. The first ones are enough to know which code it was.
+                let count = command.split('\n').count();
+                let shown = if count > 12 { 10 } else { count };
+                for (i, line) in command.split('\n').take(shown).enumerate() {
+                    push_wrapped(&mut rows, line, width, Span::styled(if i == 0 { "› " } else { "  " }, style), "  ", style, (0, style));
+                }
+                if count > shown {
+                    push_wrapped(&mut rows, &format!("… and {} more lines", count - shown), width, Span::styled("  ", style), "  ", style.fg(DIM), (0, Style::new()));
+                }
                 first_output = true;
                 in_code = false;
             } else if *color == ANSWER {
@@ -647,15 +677,16 @@ impl App {
 
         // The picker, in the same colours as the command list (and Claude Code's /model list).
         if let Some(picker) = &self.picker {
-            let step = if picker.question.is_some() && picker.pick != Pick::Who { if picker.pick == Pick::Effort { " (2 of 2)" } else { " (1 of 2)" } } else { "" };
+            let step = if picker.question.is_some() && picker.pick != Pick::Who { if matches!(picker.pick, Pick::Effort | Pick::ChatGptEffort) { " (2 of 2)" } else { " (1 of 2)" } } else { "" };
             let title = match picker.pick {
                 Pick::Who => "Who should answer?",
                 Pick::Model => "Pick a Claude model",
                 Pick::OtherModel => "Pick an older Claude model",
                 Pick::ChatGpt => "Pick a ChatGPT model",
-                Pick::Effort => "Pick how hard it thinks",
+                Pick::Effort => "Pick how hard Claude thinks",
+                Pick::ChatGptEffort => "Pick how hard ChatGPT thinks",
             };
-            let choices = picker.pick.rows();
+            let choices = picker.pick.rows(&self.gpt);
             let mut lines = vec![Line::from(vec![Span::from(format!("  {title}")).fg(TEXT).bold(), Span::from(step).fg(DIM)])];
             for (i, (name, about)) in choices.iter().enumerate() {
                 let row = Rect { y: popup.y + 1 + i as u16, height: 1, ..popup };
@@ -663,7 +694,7 @@ impl App {
                 self.clickable.push((row, Click::PickerRow(i)));
                 let picked = i == picker.selected;
                 let locked = crate::plan::locked(name); // grey: this plan can't use it
-                let about = if picker.pick == Pick::Effort { about.as_str() } else { "" }; // a model is just its name
+                let about = if matches!(picker.pick, Pick::Effort | Pick::ChatGptEffort) { about.as_str() } else { "" }; // a model is just its name
                 let color = |normal| if locked { GREY } else if picked { BLUE } else { normal };
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
@@ -753,8 +784,8 @@ impl App {
         frame.render_widget(Line::from(note).fg(DIM).right_aligned(), rule_top);
 
         // Input row, with the cursor where the user is editing.
-        // After Ctrl+A the whole input is selected: white text on a selection blue.
-        let input_style = if self.input_selected { Style::new().fg(Color::White).bg(SELECTED) } else { Style::new().fg(TEXT) };
+        // After Ctrl+A the whole input is selected.
+        let input_style = if self.input_selected { Style::new().fg(ON_BLUE).bg(BLUE) } else { Style::new().fg(TEXT) };
         let prompt = match &self.search {
             // Ctrl+R: "search: car → cargo run"
             Some((query, skip)) => {
@@ -767,18 +798,15 @@ impl App {
                     Span::from("   Enter take it · Ctrl+R older · Esc cancel").fg(DIM),
                 ])]
             }
-            // Each row holds text_width letters; the first starts with "› ", the others line up under it.
-            None => (first_row..first_row + input_rows)
-                .map(|row| {
-                    let piece: String = letters.iter().skip(row * text_width).take(text_width).collect();
-                    Line::from(vec![Span::from(if row == 0 { "› " } else { "  " }).fg(TEXT), Span::styled(piece, input_style)])
-                })
+            // The first row starts with "› ", the others line up under it.
+            None => (typed_rows.iter().enumerate().skip(first_row).take(input_rows))
+                .map(|(row, (_, piece))| Line::from(vec![Span::from(if row == 0 { "› " } else { "  " }).fg(TEXT), Span::styled(piece.as_str(), input_style)]))
                 .collect(),
         };
         frame.render_widget(Paragraph::new(prompt), input);
         self.clickable.push((input, Click::Input));
-        let row = (self.cursor / text_width).saturating_sub(first_row) as u16;
-        let cursor_x = input.x + 2 + (self.cursor % text_width) as u16;
+        let row = cursor_row.saturating_sub(first_row) as u16;
+        let cursor_x = input.x + 2 + (self.cursor - typed_rows[cursor_row].0) as u16;
         // Keep the cursor on screen, even on a very narrow window.
         self.cursor_spot = (cursor_x.min(input.right().saturating_sub(1)), input.y + row.min(input.height.saturating_sub(1)));
         frame.set_cursor_position(self.cursor_spot);
@@ -836,8 +864,8 @@ impl App {
 
     /// The two clickable parts at the bottom right: ("○ low", " · Haiku 5.5  ").
     pub(crate) fn effort_and_model(&self) -> (String, String) {
-        let level = EFFORTS[self.effort].0;
-        let dot = match level {
+        let level = self.effort_name(self.answering());
+        let dot = match level.as_str() {
             "low" => "○",
             "medium" => "◐",
             _ => "●",
@@ -1044,9 +1072,24 @@ mod tests {
     }
 
     #[test]
+    fn pasted_lines_stay_lines() {
+        let rows = |text| input_rows(text, 4).into_iter().map(|(start, text)| format!("{start}:{text}")).collect::<Vec<_>>().join(" ");
+        assert_eq!(rows(""), "0:");
+        assert_eq!(rows("abcdef"), "0:abcd 4:ef");
+        assert_eq!(rows("abcd"), "0:abcd 4:");
+        assert_eq!(rows("a:\n  b\n\nc"), "0:a: 3:  b 7: 8:c");
+        // Typed at the end of the last line, and drawn on its own rows.
+        let mut app = crate::App::new();
+        app.set_input("if x:\n    y()".into());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 30)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        assert_eq!(app.cursor_spot, (9, 27)); // "      y()" on the second input row
+    }
+
+    #[test]
     fn codex_is_blue_everywhere() {
         let mut app = crate::App::new();
-        app.theme = "claude".into();
+        app.theme = "default".into();
         app.asking = true;
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         for (mode, asked, blue) in [(Mode::Rust, Ai::Claude, false), (Mode::Rust, Ai::Codex, true), (Mode::Codex, Ai::Codex, true), (Mode::Codex, Ai::Claude, false)] {
@@ -1092,8 +1135,8 @@ mod tests {
     #[test]
     #[ignore] // makes pictures, run with: cargo test -- --ignored previews
     fn previews() {
-        std::fs::write("previews/community.rgba", crate::logo::community_pixels("claude", 1024).concat()).unwrap();
-        crate::community::example_pages(|name, draw| save_drawing(name, "claude", 0, draw));
+        std::fs::write("previews/community.rgba", crate::logo::community_pixels("default", 1024).concat()).unwrap();
+        crate::community::example_pages(|name, draw| save_drawing(name, "default", 0, draw));
         let mut app = crate::App::new();
         save_preview(&mut app, "1-start");
 
@@ -1257,14 +1300,14 @@ mod tests {
         app.say("Zipped hello to C:\\Users\\you\\Desktop\\hello.zip (without target and .git). Send it to a friend: they unzip it, go into it and type run.", ACCENT);
         save_preview(&mut app, "11-mine");
         std::fs::write("previews/11-mine-logo.ico", crate::logo::ico("mine")).unwrap();
-        app.theme = "claude".into();
+        app.theme = "default".into();
         app.asking = false;
         app.approval = None;
 
         // The congratulations page, for each plan.
         for plan in ["pro", "max", "ultra"] {
             let (title, lines) = crate::plan::congrats_lines(plan);
-            save_drawing(&format!("10-congrats-{plan}"), "claude", 0, |frame| crate::setup::draw_page(frame, 7, &title, &lines));
+            save_drawing(&format!("10-congrats-{plan}"), "default", 0, |frame| crate::setup::draw_page(frame, 7, &title, &lines));
         }
 
         // The update window and its changelog, with releases like GitHub's.
@@ -1274,8 +1317,21 @@ mod tests {
                 "assets": [{"name": "Velora-Setup.exe", "size": 1_404_000, "browser_download_url": "https://x"}]}))
             .collect();
         let release = crate::update::for_preview(&serde_json::Value::from(releases).to_string());
-        save_drawing("12-update", "claude", 0, |frame| crate::setup::draw_page(frame, 7, "Velora Terminal update", &crate::update::choices(&release, 1)));
-        save_drawing("12-changelog", "claude", 0, |frame| crate::setup::draw_page(frame, 7, "Velora Terminal changelog", &crate::update::changelog(&release)));
+        // Selected text: dragged over with the mouse, and Ctrl+A in the input.
+        let mut selected = crate::App::new();
+        selected.lines = vec![("> cargo run".into(), Color::White), ("Hello, world!".into(), Color::Reset), ("x 'cargos' isn't a command.".into(), ERROR)];
+        selected.set_input("for i in range(3):\n    print(i)".into());
+        selected.input_selected = true;
+        for theme in ["default", "light", "gold"] {
+            selected.theme = theme.into();
+            selected.drag = Some(crate::select::Drag { from: (0, 5), to: (60, 7), text: String::new() });
+            save_drawing(&format!("15-selected-{theme}"), theme, 0, |frame| {
+                selected.draw(frame);
+                selected.mark_drag(frame.buffer_mut());
+            });
+        }
+        save_drawing("12-update", "default", 0, |frame| crate::setup::draw_page(frame, 7, "Velora Terminal update", &crate::update::choices(&release, 1)));
+        save_drawing("12-changelog", "default", 0, |frame| crate::setup::draw_page(frame, 7, "Velora Terminal changelog", &crate::update::changelog(&release)));
 
         // Fable on Claude Pro: grey, and it says why.
         app.lines.clear();
@@ -1288,9 +1344,9 @@ mod tests {
         crate::plan::use_plan("max");
 
         // The logo in every theme, big, and the program's own icon.
-        for theme in ["claude", "ocean", "matrix", "gold", "mine"] {
+        for theme in ["default", "ocean", "matrix", "gold", "mine"] {
             std::fs::write(format!("previews/logo-{theme}.ico"), crate::logo::ico(theme)).unwrap();
         }
-        std::fs::write("assets/velora.ico", crate::logo::ico("claude")).unwrap();
+        std::fs::write("assets/velora.ico", crate::logo::ico("default")).unwrap();
     }
 }

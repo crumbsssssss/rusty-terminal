@@ -156,15 +156,20 @@ impl Ai {
     }
 }
 
-/// Who `ask` goes to in rust mode, and the ChatGPT model you picked: "codex gpt-6-luna".
+/// Who `ask` goes to in rust mode, and the ChatGPT model and effort you picked: "codex gpt-6-luna high".
 fn ai_path() -> PathBuf {
     data_dir().join("ai.txt")
 }
 
-pub(crate) fn load_ai() -> (Ai, String) {
-    let text = std::fs::read_to_string(ai_path()).unwrap_or_default();
-    let (ai, model) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
-    (if ai == "codex" { Ai::Codex } else { Ai::Claude }, model.to_string())
+pub(crate) fn load_ai() -> (Ai, String, String) {
+    read_ai(&std::fs::read_to_string(ai_path()).unwrap_or_default())
+}
+
+fn read_ai(text: &str) -> (Ai, String, String) {
+    let mut words = text.trim().split(' ');
+    let ai = if words.next() == Some("codex") { Ai::Codex } else { Ai::Claude };
+    let mut word = || words.next().unwrap_or_default().to_string();
+    (ai, word(), word())
 }
 
 /// Is there anyone to ask? (Claude, ChatGPT or both)
@@ -180,11 +185,13 @@ pub(crate) enum Pick {
     OtherModel, // the older models, opened by the "Other models" row
     ChatGpt,    // the ChatGPT models, only for people with Codex
     Effort,
+    ChatGptEffort, // the same for ChatGPT, opened by the "ChatGPT effort" row under max
 }
 
 impl Pick {
     /// The rows to choose from: (name, a few words about it).
-    pub(crate) fn rows(self) -> Vec<(String, String)> {
+    /// `gpt` is the ChatGPT model you picked: each one has its own efforts.
+    pub(crate) fn rows(self, gpt: &str) -> Vec<(String, String)> {
         let own = |rows: &[(&str, &str)]| rows.iter().map(|(name, about)| (name.to_string(), about.to_string())).collect::<Vec<_>>();
         match self {
             Pick::Who => own(&[("Claude Code", ""), ("Codex", "")]),
@@ -195,7 +202,12 @@ impl Pick {
                 let back = if crate::plan::ready() { own(&[("Claude models", "")]) } else { Vec::new() };
                 crate::codex::models().into_iter().map(|model| (model.name, String::new())).chain(back).collect()
             }
+            Pick::Effort if crate::codex::ready() => [own(&EFFORTS), own(&[("ChatGPT effort", "")])].concat(),
             Pick::Effort => own(&EFFORTS),
+            Pick::ChatGptEffort => {
+                let back = if crate::plan::ready() { own(&[("Claude effort", "")]) } else { Vec::new() };
+                crate::codex::efforts(gpt).into_iter().chain(back).collect()
+            }
         }
     }
 }
@@ -339,8 +351,12 @@ fn settings_text(settings: &[String], changed: &[String]) -> String {
 impl App {
     /// Opens the picker. ask passes its question; `model` and `effort` pass None.
     pub(crate) fn open_picker(&mut self, pick: Pick, question: Option<String>) {
-        // With codex in charge, "model" means the ChatGPT models. There's a row to Claude's in there.
-        let pick = if pick == Pick::Model && self.picker.is_none() && self.ai() == Ai::Codex { Pick::ChatGpt } else { pick };
+        // With codex in charge, "model" and "effort" mean ChatGPT's. There's a row to Claude's in there.
+        let pick = match pick {
+            Pick::Model if self.picker.is_none() && self.ai() == Ai::Codex => Pick::ChatGpt,
+            Pick::Effort if self.answering() == Ai::Codex => Pick::ChatGptEffort,
+            _ => pick,
+        };
         self.open_list(pick, question);
     }
 
@@ -351,6 +367,7 @@ impl App {
             Pick::Model => self.model.min(OTHER), // an older model is behind the "Other models" row
             Pick::OtherModel => self.model.saturating_sub(OTHER + 1),
             Pick::Effort => self.effort,
+            Pick::ChatGptEffort => crate::codex::efforts(&self.gpt).iter().position(|(level, _)| *level == self.effort_name(Ai::Codex)).unwrap_or(0),
         };
         self.picker = Some(Picker { pick, selected, question });
     }
@@ -358,13 +375,13 @@ impl App {
     /// A key pressed while the picker is open: ↑/↓ choose, Enter confirms, Esc cancels.
     pub(crate) fn picker_key(&mut self, key: KeyCode) {
         let Some(mut picker) = self.picker.take() else { return };
-        let last = picker.pick.rows().len() - 1;
+        let last = picker.pick.rows(&self.gpt).len() - 1;
         match key {
             KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
             KeyCode::Down => picker.selected = (picker.selected + 1).min(last),
             KeyCode::Esc => return self.say("(cancelled)", Color::DarkGray),
             KeyCode::Enter => {
-                let name = picker.pick.rows()[picker.selected].0.clone();
+                let name = picker.pick.rows(&self.gpt)[picker.selected].0.clone();
                 if crate::plan::locked(&name) {
                     self.say_locked(&name);
                     self.picker = Some(picker); // pick another one
@@ -385,20 +402,32 @@ impl App {
                         self.model = if picker.pick == Pick::Model { picker.selected } else { OTHER + 1 + picker.selected };
                         self.use_ai(Ai::Claude);
                     }
+                    Pick::Effort if picker.selected == EFFORTS.len() => return self.open_list(Pick::ChatGptEffort, picker.question),
+                    Pick::ChatGptEffort if name == "Claude effort" => return self.open_list(Pick::Effort, picker.question),
                     Pick::Effort => self.effort = picker.selected,
+                    Pick::ChatGptEffort => self.gpt_effort = name,
                     Pick::Who => self.use_ai(if picker.selected == 0 { Ai::Claude } else { Ai::Codex }),
                 }
                 // ask chooses the effort next.
-                if !matches!(picker.pick, Pick::Effort | Pick::Who) && picker.question.is_some() {
-                    return self.open_list(Pick::Effort, picker.question);
+                if !matches!(picker.pick, Pick::Effort | Pick::ChatGptEffort | Pick::Who) && picker.question.is_some() {
+                    return self.open_list(if self.ai() == Ai::Codex { Pick::ChatGptEffort } else { Pick::Effort }, picker.question);
                 }
-                let ai = format!("{} {}", self.ai.name().to_lowercase(), self.gpt);
+                // Whose effort it was: with a question waiting, that one answers it.
+                let who = match picker.pick {
+                    Pick::Effort => Ai::Claude,
+                    Pick::ChatGptEffort => Ai::Codex,
+                    _ => self.ai(),
+                };
+                if picker.question.is_some() {
+                    self.use_ai(who);
+                }
+                let ai = format!("{} {} {}", self.ai.name().to_lowercase(), self.gpt, self.gpt_effort);
                 if let Err(e) = save_settings(&settings_path(), self.model, self.effort).and_then(|_| std::fs::write(ai_path(), ai)) {
                     self.say(&format!("Could not save the settings: {e}"), Color::LightRed);
                 }
                 return match picker.question {
                     Some(question) => self.ask(&question),
-                    None => self.say(&format!("{} will use {} with {} effort.", self.ai().name(), self.model_name(self.ai()), EFFORTS[self.effort].0), ACCENT),
+                    None => self.say(&format!("{} will use {} with {} effort.", who.name(), self.model_name(who), self.effort_name(who)), ACCENT),
                 };
             }
             _ => {}
@@ -440,7 +469,7 @@ impl App {
             format!("Mode is {} mode", self.mode.name()),
             format!("Language is {}", self.language()),
             format!("Model is {} (that is you)", self.model_name(who)),
-            format!("Effort is {}", EFFORTS[self.effort].0),
+            format!("Effort is {}", self.effort_name(who)),
             format!("Fast mode is {}", on(is_on("fast"))),
             format!("Theme is {}", self.theme),
         ];
@@ -472,6 +501,14 @@ impl App {
         match who {
             Ai::Claude => MODELS[self.model].0.to_string(),
             Ai::Codex => self.gpt_model().map_or("ChatGPT".into(), |model| model.name),
+        }
+    }
+
+    /// How hard this AI thinks now. ChatGPT follows Claude's effort until you pick one for it.
+    pub(crate) fn effort_name(&self, who: Ai) -> String {
+        match who {
+            Ai::Claude => EFFORTS[self.effort].0.to_string(),
+            Ai::Codex => Some(self.gpt_effort()).filter(|level| !level.is_empty()).unwrap_or("auto".into()),
         }
     }
 
@@ -766,7 +803,7 @@ mod tests {
 
     #[test]
     fn chatgpt_models_show_only_with_codex() {
-        let names = |pick: Pick| pick.rows().into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        let names = |pick: Pick| pick.rows("").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         assert!(!names(Pick::Model).contains(&"ChatGPT models".to_string()));
         crate::codex::TEST_READY.set(true);
         assert_eq!(names(Pick::ChatGpt), ["GPT-6-Luna", "GPT-5.6-Luna", "Claude models"]);
@@ -786,6 +823,37 @@ mod tests {
         app.picker.as_mut().unwrap().selected = 2;
         app.picker_key(KeyCode::Enter);
         assert_eq!(app.picker.as_ref().unwrap().pick, Pick::Model);
+    }
+
+    #[test]
+    fn chatgpt_has_its_own_effort() {
+        assert_eq!(read_ai("codex gpt-6-luna high\n"), (Ai::Codex, "gpt-6-luna".into(), "high".into()));
+        assert_eq!(read_ai("codex gpt-6-luna"), (Ai::Codex, "gpt-6-luna".into(), "".into())); // saved by an older Velora
+        assert_eq!(read_ai("claude  max"), (Ai::Claude, "".into(), "max".into()));
+        assert_eq!(read_ai(""), (Ai::Claude, "".into(), "".into()));
+        let names = |pick: Pick| pick.rows("").into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(names(Pick::Effort).last().unwrap(), "max"); // without Codex
+        crate::codex::TEST_READY.set(true);
+        assert_eq!(names(Pick::Effort)[4..], ["max", "ChatGPT effort"]);
+        assert_eq!(names(Pick::ChatGptEffort), ["low", "high", "Claude effort"]);
+        let mut app = App::new();
+        (app.ai, app.mode, app.gpt, app.gpt_effort, app.effort) = (Ai::Claude, Mode::Rust, "".into(), "".into(), 0);
+        app.open_picker(Pick::Effort, None);
+        app.picker.as_mut().unwrap().selected = 5;
+        app.picker_key(KeyCode::Enter);
+        let picker = app.picker.as_ref().unwrap();
+        assert_eq!((picker.pick, picker.selected), (Pick::ChatGptEffort, 0));
+        app.picker.as_mut().unwrap().selected = 2;
+        app.picker_key(KeyCode::Enter); // and back
+        assert_eq!(app.picker.as_ref().unwrap().pick, Pick::Effort);
+        app.picker = None;
+        app.gpt_effort = "high".into();
+        assert_eq!((app.effort_name(Ai::Claude).as_str(), app.effort_name(Ai::Codex).as_str()), ("low", "high"));
+        app.mode = Mode::Codex; // here "effort" is ChatGPT's
+        assert!(app.effort_and_model().0.ends_with("high"));
+        app.open_picker(Pick::Effort, None);
+        let picker = app.picker.as_ref().unwrap();
+        assert_eq!((picker.pick, picker.selected), (Pick::ChatGptEffort, 1));
     }
 
     #[test]

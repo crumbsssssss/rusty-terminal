@@ -594,7 +594,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 41] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 42] = [
+    ("2.1.4", &["Paste a whole Python program in python mode and press Enter: it keeps its lines and runs", "Code you paste into a question for Claude or Codex keeps its lines too", "ChatGPT has its own effort: type effort and pick ChatGPT effort, under max", "Text you select turns blue", "The claude theme is now called default"]),
     ("2.1.3", &["Codex has its own blue: the whole screen changes colour in codex mode and while Codex answers", "Claude and Codex know your mode, model, effort, theme and Remote Control by themselves, and hear about it when you change one", "Their questions can have pages: go through them with the left and right arrows, and type your own answer right on the card", "community says which language each thing is for: Rust, Python or any", "Every red error has \"Ask AI about this\" under it, also cd and Python ones. It lets you pick Claude or Codex, and so does why", "cd knows $HOME, %USERPROFILE% and /d, and cd downloads works from anywhere"]),
     ("2.1.2", &["ask lets you pick who answers, Claude Code or Codex, when you have both"]),
     ("2.1.1", &["python mode runs Python itself: print(\"Hello\"), x = 5 and so on. Names you make stay until you close Velora", "Tab in python mode lists every word of Python, its modules and its tools, and says what each one does", "Velora finds Python even when it isn't on the PATH, and shows its version at the top in python mode", "Velora community has its own logo"]),
@@ -732,7 +733,7 @@ impl App {
                 self.say("A terminal for learning Rust, with Claude or ChatGPT to help when you get stuck.", ACCENT);
                 self.say("Open source on GitHub: https://github.com/crumbsssssss/velora-terminal", ACCENT);
             }
-            Action::Theme(name) => match crate::community::theme_names().into_iter().chain(crate::ui::THEMES.map(|(theme, _)| theme.to_string())).find(|theme| *theme == name) {
+            Action::Theme(name) => match crate::community::theme_names().into_iter().chain(crate::ui::THEMES.map(|(theme, _)| theme.to_string())).find(|theme| *theme == if name == "claude" { "default" } else { &name }) {
                 Some(theme) => {
                     self.use_theme(&theme);
                     self.say(&format!("Theme: {theme}"), ACCENT);
@@ -1040,7 +1041,7 @@ impl App {
     /// appears, and then brings Velora's screen back.
     pub(crate) fn take_over(&mut self, terminal: &mut DefaultTerminal, name: &str, intro: &str, flag: Option<&Path>, start: impl FnOnce() -> io::Result<std::process::Child>) -> io::Result<()> {
         let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
-        crate::ui::window_background("claude"); // it uses the window's own colours
+        crate::ui::window_background("default"); // it uses the window's own colours
         ratatui::restore();
         // It switches the window's keyboard into special modes; save them so we can put them back.
         let input_mode = console_input_mode();

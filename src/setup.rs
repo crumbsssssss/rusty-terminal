@@ -239,8 +239,13 @@ pub(crate) fn page(theme: &str, title: &str, lines: &[Line<'static>], keys: &[Ke
     Ok(key)
 }
 
-fn theme() -> String {
-    std::fs::read_to_string(data_dir().join("theme.txt")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "claude".into())
+/// The theme you picked. (The default one was called claude before 2.1.4.)
+pub(crate) fn theme() -> String {
+    let saved = std::fs::read_to_string(data_dir().join("theme.txt")).unwrap_or_default();
+    match saved.trim() {
+        "" | "claude" => "default".into(),
+        theme => theme.into(),
+    }
 }
 
 /// `velora --setup`: makes everything, shows what was found, then opens Velora on Enter.

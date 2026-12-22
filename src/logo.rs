@@ -15,7 +15,7 @@ pub(crate) const CREAM: [u8; 3] = [245, 230, 200];
 
 /// The logo's colours for a theme: (tile top-left, tile bottom-right, the ">_").
 fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
-    if theme == "claude" {
+    if theme == "default" {
         return (BROWN, BROWN, CREAM); // the default theme has the default logo
     }
     if let Some(own) = crate::mytheme::of(theme) {
@@ -251,6 +251,7 @@ pub(crate) fn icon_path(theme: &str) -> std::path::PathBuf {
             format!("own-{:x}", std::hash::Hasher::finish(&hasher))
         }
         None if let Some(own) = crate::mytheme::of(theme) => format!("{theme}-{}-prompt", crate::mytheme::tag(own)),
+        None if theme == "default" => "claude-prompt".into(), // its old name, so nobody's shortcuts and taskbar button change
         None => format!("{theme}-prompt"), // the names without "-prompt" had the V
     };
     crate::commands::data_dir().join("icons").join(format!("{name}.ico"))
@@ -374,7 +375,7 @@ mod tests {
 
     #[test]
     fn makes_a_sixel_and_an_icon() {
-        let six = sixel(&pixels("claude", 40), 40, 10);
+        let six = sixel(&pixels("default", 40), 40, 10);
         assert!(six.starts_with("\x1bP0;1;0q\"1;1;40;50") && six.ends_with("\x1b\\"));
         let ico = ico("dark");
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 5, 0]);
@@ -383,7 +384,7 @@ mod tests {
 
     #[test]
     fn draws_the_community_logo() {
-        let logo = community_pixels("claude", 64);
+        let logo = community_pixels("default", 64);
         let at = |x: usize, y: usize| logo[y * 64 + x];
         assert_eq!([at(32, 22), at(32, 44), at(16, 26), at(47, 26)], [[245, 230, 200, 255]; 4]); // the heads and a body
         assert_eq!(at(32, 8), [59, 36, 22, 255]); // the tile
@@ -391,7 +392,7 @@ mod tests {
 
     #[test]
     fn draws_the_prompt_and_shrinks_a_picture() {
-        let logo = pixels("claude", 64);
+        let logo = pixels("default", 64);
         let at = |x: usize, y: usize| logo[y * 64 + x];
         assert_eq!(at(15, 20), [245, 230, 200, 255]); // on the top arm of the ">"
         assert_eq!(at(42, 44), [245, 230, 200, 255]); // on the "_"

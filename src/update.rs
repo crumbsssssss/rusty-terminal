@@ -368,8 +368,7 @@ pub(crate) fn demo() -> io::Result<()> {
     match latest() {
         Ok(mut release) => {
             release.version = format!("{} (demo)", release.version);
-            let theme = std::fs::read_to_string(crate::commands::data_dir().join("theme.txt")).unwrap_or_else(|_| "claude".into());
-            run(theme.trim(), &release, true).map(|_| ())
+            run(&crate::setup::theme(), &release, true).map(|_| ())
         }
         Err(why) => {
             println!("Couldn't check for updates: {why}.");

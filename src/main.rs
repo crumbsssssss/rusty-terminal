@@ -112,6 +112,7 @@ struct App {
     ai: ask::Ai,         // who ask goes to in rust mode
     asked: ask::Ai,      // who is answering now (or answered last)
     gpt: String,         // the ChatGPT model you picked
+    gpt_effort: String,  // and its effort ("" until you pick one: then it follows Claude's)
     turn: Option<codex::Turn>, // the question Codex is answering
     allow_changes: bool, // "Yes, and allow all changes" was picked for this answer
     input_wrap: (usize, usize), // the input's first shown row and letters per row (set while drawing)
@@ -133,13 +134,13 @@ impl App {
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
             .unwrap_or_else(|_| "rustc not found".to_string());
         let (model, effort) = load_settings(&settings_path());
-        let (ai, gpt) = ask::load_ai();
+        let (ai, gpt, gpt_effort) = ask::load_ai();
         let mut app = App {
             lines: Vec::new(),
             input: String::new(),
             cursor: 0,
             input_selected: false,
-            theme: std::fs::read_to_string(commands::data_dir().join("theme.txt")).map(|t| t.trim().to_string()).unwrap_or_else(|_| "claude".into()),
+            theme: setup::theme(),
             search: None,
             logo_at: None,
             logo_drawn: None,
@@ -174,6 +175,7 @@ impl App {
             ai,
             asked: ai,
             gpt,
+            gpt_effort,
             turn: None,
             allow_changes: false,
             input_wrap: (0, 1),
@@ -226,7 +228,7 @@ impl App {
             let list = completions(&self.input, self.python);
             // Nothing starts with the typed word? Offer a close spelling ("did you mean").
             match closest(self.input.trim(), self.python) {
-                Some(close) if list.is_empty() && !self.input.contains(' ') => vec![close],
+                Some(close) if list.is_empty() && !self.input.contains([' ', '\n']) => vec![close],
                 _ => list,
             }
         }
@@ -453,7 +455,10 @@ impl App {
             }
             // Pasted text goes into the input line in one go; Enter is up to you.
             if let (false, KeyCode::Char(c)) = (ctrl, key.code) {
-                self.typed_or_pasted(c)?.chars().for_each(|c| _ = edit(&mut self.input, &mut self.cursor, KeyCode::Char(c)));
+                let text = self.typed_or_pasted(c)?;
+                let text = if self.input.is_empty() { text.trim_start_matches('/') } else { &text }; // commands need no "/"
+                self.input.insert_str(byte_index(&self.input, self.cursor), text);
+                self.cursor += text.chars().count();
                 self.selected = 0;
                 self.show_all = false;
                 continue;
@@ -726,8 +731,9 @@ impl App {
                         // "› " takes 2 columns, then each letter one; long input wraps onto more rows.
                         let (first_row, width) = self.input_wrap;
                         let column = (mouse.column.saturating_sub(area.x + 2) as usize).min(width - 1);
-                        let row = first_row + mouse.row.saturating_sub(area.y) as usize;
-                        self.cursor = (row * width + column).min(self.input.chars().count());
+                        let rows = ui::input_rows(&self.input, width);
+                        let (start, text) = &rows[(first_row + mouse.row.saturating_sub(area.y) as usize).min(rows.len() - 1)];
+                        self.cursor = start + column.min(text.chars().count());
                         self.input_selected = false;
                     }
                     Click::Mode if self.picker.is_none() && self.question.is_none() && self.approval.is_none() => self.switch_mode(),
@@ -940,7 +946,7 @@ fn main() -> io::Result<()> {
     let result = app.run(&mut terminal);
     taskbar::restore();
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture)?;
-    ui::window_background("claude"); // give the window its own colour back
+    ui::window_background("default"); // give the window its own colour back
     ratatui::restore();
     // Don't leave a program running in the background after the app closes.
     if let Some(running) = &mut app.running {

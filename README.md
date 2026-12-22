@@ -32,7 +32,7 @@ Type `help` inside Velora for every command.
 
 ## Python mode
 
-Type Python and it runs: `print("Hello")`, `x = 5`, `for i in range(3): print(i)`. Names you make stay until you close Velora, and Tab lists
+Type Python and it runs: `print("Hello")`, `x = 5`, `for i in range(3): print(i)`. Paste a whole program and it runs too. Names you make stay until you close Velora, and Tab lists
 every word of Python with what it does.
 
 `new`, `run`, `check`, `test`, `add` and `remove` work for Python here too. Every project gets its own `.venv`, so packages never mix with

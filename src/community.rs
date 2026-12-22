@@ -745,7 +745,7 @@ impl App {
                                 continue;
                             }
                             if entry.kind == Tab::Extensions && self.theme == theme_name(&entry.title) {
-                                self.use_theme("claude"); // it was the look you had on
+                                self.use_theme("default"); // it was the look you had on
                                 theme = self.theme.clone();
                             }
                         }

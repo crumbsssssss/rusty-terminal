@@ -155,12 +155,20 @@ fn quoted(text: &str) -> String {
 
 /// Turns a line typed in python mode into an Action. `names` are the ones you made in Python.
 pub(crate) fn parse(input: &str, folder: &Path, names: &[String]) -> Action {
+    let input = input.trim_end().trim_start_matches(['\n', '\r']);
+    // Pasted code: its first line says that it's code. Python gets all of it, with its spaces.
+    if input.contains('\n') {
+        if input.lines().find(|line| !line.trim().is_empty()).is_some_and(|line| is_code(line.trim(), names)) {
+            return if program().is_none() { Action::Say(MISSING.into()) } else { Action::PythonCode(input.to_string()) };
+        }
+        return parse(&input.split_whitespace().collect::<Vec<_>>().join(" "), folder, names);
+    }
     let input = input.trim();
     if is_code(input, names) {
         return match input {
             "exit()" | "quit()" => crate::commands::parse("exit"),
             _ if program().is_none() => Action::Say(MISSING.into()),
-            _ if input.ends_with(':') => Action::Say("Something has to come after the : on the same line, like for i in range(3): print(i). Longer code goes in a file: type code main.py".into()),
+            _ if input.ends_with(':') => Action::Say("Something has to come after the : on the same line, like for i in range(3): print(i). Or paste the whole code at once".into()),
             _ => Action::PythonCode(input.to_string()),
         };
     }

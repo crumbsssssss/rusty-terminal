@@ -24,11 +24,14 @@ impl App {
         let Some(drag) = self.drag.as_mut().filter(|drag| drag.from != drag.to) else { return };
         let rows = dragged_rows(drag.from, drag.to, screen.area.width, screen.area.height);
         drag.text = text_in(screen, &rows);
+        let (letters, behind) = crate::ui::selected_colours(&self.theme);
         for (y, first, last) in rows {
             for x in first..=last {
                 // Not over the logo: drawing letters there would wipe the picture.
                 if self.logo_at.is_none_or(|(lx, ly)| x < lx || x >= lx + self.logo_columns || y < ly || y >= ly + 3) {
-                    screen[(x, y)].modifier.insert(Modifier::REVERSED);
+                    let cell = &mut screen[(x, y)];
+                    (cell.fg, cell.bg) = (letters, behind);
+                    cell.modifier.remove(Modifier::REVERSED | Modifier::DIM);
                 }
             }
         }
@@ -50,7 +53,8 @@ impl App {
     pub(crate) fn typed_or_pasted(&mut self, first: char) -> std::io::Result<String> {
         let mut keys = String::from(first);
         // A long paste comes in parts, so once there is more than one letter, wait a moment for the rest.
-        while event::poll(Duration::from_millis(if keys.len() > first.len_utf8() { 10 } else { 0 }))? {
+        // (Longer once there are more lines: an Enter that comes too late would run half of the code.)
+        while event::poll(Duration::from_millis(if keys.contains('\n') { 50 } else if keys.len() > first.len_utf8() { 10 } else { 0 }))? {
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Press => {} // a key going up again
                 Event::Key(key) if matches!(key.code, KeyCode::Char(_) | KeyCode::Enter | KeyCode::Tab) => keys.push(match key.code {
@@ -64,7 +68,8 @@ impl App {
                 }
             }
         }
-        let (text, enter) = tidy(&keys);
+        // Python code and questions keep their lines; a command is one line.
+        let (text, enter) = tidy(&keys, self.python || self.mode.is_ai());
         if enter {
             self.waiting.insert(0, Event::Key(KeyCode::Enter.into()));
         }
@@ -72,11 +77,12 @@ impl App {
     }
 }
 
-/// Makes one line of the keys: new lines and tabs become spaces, so pasting several lines doesn't run them.
+/// Pasting several lines doesn't run them: they stay lines (`keep`), or become one line with spaces.
 /// Is there only one Enter, at the very end? Then it is a real one: (the text, true).
-fn tidy(keys: &str) -> (String, bool) {
+fn tidy(keys: &str, keep: bool) -> (String, bool) {
     let enter = keys.find('\n') == Some(keys.len() - 1);
-    (keys.trim_end_matches('\n').replace(['\n', '\t'], " "), enter)
+    let text = keys.trim_end_matches('\n');
+    (if keep { text.replace('\t', "    ") } else { text.replace(['\n', '\t'], " ") }, enter)
 }
 
 type Handle = *mut std::ffi::c_void;
@@ -184,9 +190,9 @@ mod tests {
 
     #[test]
     fn a_paste_stays_in_the_input() {
-        assert_eq!(tidy("a"), ("a".into(), false));
-        assert_eq!(tidy("theme rust\n"), ("theme rust".into(), true)); // typed fast: Enter still works
-        assert_eq!(tidy("let a = 1;\nlet b = 2;\n"), ("let a = 1; let b = 2;".into(), false));
+        assert_eq!(tidy("a", false), ("a".into(), false));
+        assert_eq!(tidy("theme rust\n", false), ("theme rust".into(), true)); // typed fast: Enter still works
+        assert_eq!(tidy("let a = 1;\nlet b = 2;\n", false), ("let a = 1; let b = 2;".into(), false));
     }
 
     #[test]
@@ -204,6 +210,8 @@ mod tests {
         app.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 40, link.y), size);
         terminal.draw(|frame| { app.draw(frame); app.mark_drag(frame.buffer_mut()) }).unwrap();
         assert_eq!(app.drag.as_ref().unwrap().text, "https://example.com");
+        let cell = &terminal.backend().buffer()[(4, link.y)];
+        assert_eq!((cell.fg, cell.bg), crate::ui::selected_colours(&app.theme)); // blue behind it
         app.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 40, link.y), size);
         assert!(app.copied.is_none()); // only marked so far: "copied" shows after Ctrl+C
         assert_eq!(app.lines.len(), lines); // and the link was not opened

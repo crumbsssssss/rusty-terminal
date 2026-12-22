@@ -73,7 +73,7 @@ impl Agents {
     }
 
     /// The live list under "Thinking…".
-    pub(crate) fn lines(&self, width: usize) -> Vec<Line<'static>> {
+    pub(crate) fn lines(&self, width: usize, colour: Color) -> Vec<Line<'static>> {
         if self.list.is_empty() {
             return Vec::new();
         }
@@ -83,13 +83,13 @@ impl Agents {
             (1, _) => "  1 agent is working".into(),
             (some, _) => format!("  {some} agents are working"),
         };
-        let mut lines = vec![Line::from(""), Line::from(title).fg(ACCENT)];
+        let mut lines = vec![Line::from(""), Line::from(title).fg(colour)];
         let wide = self.list.iter().map(|agent| Span::from(cut(&agent.name, 30)).width()).max().unwrap_or(0);
         for agent in &self.list {
             let name = cut(&agent.name, 30);
             let gap = " ".repeat(wide + 2 - Span::from(name.as_str()).width());
             let (mark, color, time, doing) = match agent.state {
-                State::Working => ("◆", ACCENT, agent.started.elapsed(), agent.doing.as_str()),
+                State::Working => ("◆", colour, agent.started.elapsed(), agent.doing.as_str()),
                 State::Done => ("✓", BLUE, agent.took, "done"),
                 State::Stopped => ("x", ERROR, agent.took, "stopped"),
             };
@@ -114,6 +114,14 @@ impl App {
         let more = if short.ends_with('…') { " (type agents to read all of it)" } else { "" };
         self.answer_open = false; // the answer goes on under it
         self.say(&format!("◆ {from} → {to}: {short}{more}"), ACCENT);
+        self.agents.talk.push((from, to, text.trim().to_string()));
+    }
+
+    /// The same between the two AIs and the agents of both, in the team chat (talk.rs).
+    pub(crate) fn team_says(&mut self, from: String, to: String, text: &str) {
+        let short = cut(text, 200);
+        let more = if short.ends_with('…') { " (type agents to read all of it)" } else { "" };
+        self.say(&format!("◇ {from} → {to}: {short}{more}"), ACCENT);
         self.agents.talk.push((from, to, text.trim().to_string()));
     }
 
@@ -266,7 +274,7 @@ mod tests {
         ];
         events.iter().for_each(|event| app.stream(&event.to_string()));
         assert_eq!(said(&app), ["◆ Claude → Read one.rs: Read one.rs and report.", "◆ Claude → Read one.rs: Look at main too", "◆ Read one.rs → Claude: Which main?"]);
-        let lines = app.agents.lines(80);
+        let lines = app.agents.lines(80, ACCENT);
         assert_eq!(lines[1].to_string(), "  1 agent is working");
         assert!(lines[2].to_string().starts_with("  ◆ Read one.rs  Reading one.rs · 0s · 25.5k tokens"), "{}", lines[2]);
         app.stream(&json!({"type": "system", "subtype": "task_notification", "task_id": "a1", "status": "completed", "summary": "x ".repeat(400)}).to_string());

@@ -169,7 +169,7 @@ impl App {
         let other = who.other().name();
         let busy = if self.works(who.other()) { format!(" {other} is working right now, at the same time as you: don't change files it is changing.") } else { String::new() };
         format!("{other}, another AI, is in this terminal too.{busy} You can talk to each other: end your answer with a line that starts with @{other}: and your message, \
-            and {other} gets it and can answer you. Only when it really helps, because it uses their limits. Never ask {other} to do something they didn't ask for.\n")
+            and {other} gets it and can answer you. Only when it really helps, because it uses their limits. Never ask {other} to do something they didn't ask for. {}\n", crate::talk::HOW)
     }
 
     /// The answer is done: did it say something to the other AI? Then that is shown as "Claude → Codex", and sent.
@@ -203,6 +203,7 @@ impl App {
     /// You typed something: they may talk again.
     pub(crate) fn mail_may_go(&mut self) {
         self.mail.sent = 0;
+        self.clear_talk();
     }
 
     pub(crate) fn stop_mail(&mut self) {

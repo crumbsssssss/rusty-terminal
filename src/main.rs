@@ -22,6 +22,7 @@ mod python_words;
 mod question;
 mod remote;
 mod setup;
+mod talk;
 mod together;
 #[cfg(windows)]
 mod taskbar;
@@ -147,6 +148,7 @@ struct App {
     answer_open: bool,      // the last answer line is unfinished: more text goes on its end
     waiting_messages: waiting::Waiting, // messages for an AI that is still busy
     run_next: Option<String>, // a command a click asked for, run by the main loop
+    talk_read: u64, // how much of the team chat's file is on the screen (talk.rs)
     other: Option<Box<together::Answer>>, // Claude and Codex both work: the one that isn't in front
     mail: together::Mail, // what they say to each other
 }
@@ -223,6 +225,7 @@ impl App {
             waiting_messages: Default::default(),
             agents: Default::default(),
             run_next: None,
+            talk_read: 0,
             other: None,
             mail: Default::default(),
         };
@@ -426,6 +429,7 @@ impl App {
         let mut edge_set = Instant::now();
         loop {
             self.show_output();
+            self.as_ai(Self::show_talk);
             for _ in 0..2 {
                 self.as_ai(Self::show_answer);
                 self.swap_ais(); // Claude and Codex both work: twice, so they're back in place
@@ -1089,6 +1093,13 @@ fn main() -> io::Result<()> {
         scan::scan_for_github(file, kind);
         return Ok(());
     }
+    // velora --talk NAME FILE: the chat between Claude, Codex and their agents. They start it themselves.
+    if let [_, talk, ai, file] = &std::env::args().collect::<Vec<_>>()[..]
+        && talk == "--talk"
+    {
+        talk::serve(ai, file);
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--statusline") {
         return commands::status_line();
     }
@@ -1106,6 +1117,7 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     setup::move_from_rusty();
+    talk::clean_up();
     let mut app = App::new();
     let mut terminal = ratatui::init();
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture)?; // clicks and the wheel
@@ -1132,6 +1144,7 @@ fn main() -> io::Result<()> {
     // Don't leave a program running in the background after the app closes.
     let other = app.other.iter_mut().filter_map(|other| other.ai_running.as_mut());
     app.running.iter_mut().chain(&mut app.ai_running).chain(other).for_each(|running| running.stop());
+    talk::clean_up();
     // After an update, start the new version in this same window.
     if let Some(new_velora) = update::restart_wanted() {
         let status = Command::new(new_velora).status()?;

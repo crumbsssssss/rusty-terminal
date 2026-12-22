@@ -192,7 +192,7 @@ impl Pick {
     pub(crate) fn rows(self) -> Vec<(String, String)> {
         let own = |rows: &[(&str, &str)]| rows.iter().map(|(name, about)| (name.to_string(), about.to_string())).collect::<Vec<_>>();
         match self {
-            Pick::Who => own(&[("Claude Code", ""), ("Codex", ""), ("Both, as a team", "")]),
+            Pick::Who => own(&[("Claude Code", ""), ("Codex", ""), ("Both", "")]),
             Pick::Model if crate::codex::ready() => [own(&MODELS[..=OTHER]), own(&[("ChatGPT models", "")])].concat(),
             Pick::Model => own(&MODELS[..=OTHER]),
             Pick::OtherModel => own(&MODELS[OTHER + 1..]),
@@ -600,7 +600,11 @@ impl App {
             claude.args(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"]);
             claude.args(["--model", MODELS[self.model].1, "--effort", EFFORTS[self.effort].0]);
             // Reading is always allowed; anything else (making or changing a file) asks you first.
-            claude.args(["--allowedTools", "Read", "Glob", "Grep"]);
+            claude.args(["--allowedTools", "Read", "Glob", "Grep", crate::talk::TOOL]);
+            // The chat with Codex and the agents of both.
+            if let Some(talk) = crate::talk::for_claude().filter(|_| App::has_both()) {
+                claude.arg("--mcp-config").arg(talk);
+            }
             // Carry on the last chat, so "and why?" makes sense to Claude.
             if let Ok(id) = std::fs::read_to_string(chat_path()) {
                 claude.args(["--resume", id.trim()]);

@@ -157,6 +157,27 @@ pub(crate) fn ai_colour(ai: Ai) -> Color {
     if ai == Ai::Claude { CLAUDE } else { CODEX }
 }
 
+/// The text of a row in a list. The one you're on is bold, in its colour.
+fn row_style(picked: bool, colour: Color) -> Style {
+    if picked { Style::new().fg(colour).bold() } else { Style::new().fg(TEXT) }
+}
+
+/// "✻ Pondering… (12s · ↓ 340 tokens)", like Claude Code. `start` makes each one begin with another verb.
+fn thinking(who: &str, (colour, light_colour): (Color, Color), elapsed: std::time::Duration, tokens: u64, start: usize) -> Line<'static> {
+    let frame_number = (elapsed.as_millis() / 180) as usize; // a new frame every 0.18 s
+    let spin = SPINNER[frame_number % SPINNER.len()];
+    let verb = VERBS[((elapsed.as_secs() / 4) as usize + start) % VERBS.len()]; // a new verb every 4 seconds
+    // A light patch moves along the verb's letters, then waits a moment before the next sweep.
+    let word = format!("{verb}…");
+    let light = frame_number % (word.chars().count() + 8);
+    // The space after the spinner changes colour each frame so it is always redrawn: some
+    // spinner shapes come from a wider fallback font and would leave a sliver in that cell.
+    let mut spans = vec![Span::from(spin.to_string()).fg(colour), Span::from(" ").fg(if frame_number % 2 == 0 { colour } else { DIM })];
+    spans.extend(word.chars().enumerate().map(|(i, letter)| Span::from(letter.to_string()).fg(if i.abs_diff(light) <= 1 { light_colour } else { colour })));
+    spans.push(Span::from(format!(" ({who}{}s · ↓ {} tokens)", elapsed.as_secs(), short_number(tokens))).fg(DIM));
+    Line::from(spans)
+}
+
 /// Everything salmon becomes the blue of the highlighted words. It runs before the theme, which has its own two colours.
 fn codex_blue(frame: &mut Frame) {
     for cell in frame.buffer_mut().content.iter_mut() {
@@ -744,48 +765,20 @@ impl App {
 
         end_problem(&mut rows, &mut click_rows, &mut problem);
 
-        // While Claude works: "✻ Pondering… (12s · ↓ 340 tokens)" and a tip under it, like Claude Code.
+        // While an AI works: "✻ Pondering… (12s · ↓ 340 tokens)" and a tip under it. Both work? Then each has its own, in its own colour.
+        let both = self.both_work();
+        let look = |ai: Ai| if !both { (ACCENT, SHIMMER) } else if ai == Ai::Claude { (CLAUDE, SHIMMER) } else { (CODEX, TEXT) };
         if self.asking {
-            let elapsed = self.ai_started.elapsed();
-            let frame_number = (elapsed.as_millis() / 180) as usize; // a new frame every 0.18 s
-            let spin = SPINNER[frame_number % SPINNER.len()];
-            // A new verb every 4 seconds; the number of past commands makes each question start differently.
-            let verb = VERBS[((elapsed.as_secs() / 4) as usize + self.history.len()) % VERBS.len()];
+            let who = if both { format!("{} · ", self.asked.name()) } else { String::new() };
             rows.push(Line::from(""));
-            // A light patch moves along the verb's letters, then waits a moment before the next sweep.
-            let word = format!("{verb}…");
-            let light = frame_number % (word.chars().count() + 8);
-            // The space after the spinner changes colour each frame so it is always redrawn: some
-            // spinner shapes come from a wider fallback font and would leave a sliver in that cell.
-            // Both work? Then each one has its own colour.
-            let (colour, light_colour) = if self.both_work() && self.asked == Ai::Codex { (CODEX, TEXT) } else if self.both_work() { (CLAUDE, SHIMMER) } else { (ACCENT, SHIMMER) };
-            let mut spans = vec![
-                Span::from(spin.to_string()).fg(colour),
-                Span::from(" ").fg(if frame_number % 2 == 0 { colour } else { DIM }),
-            ];
-            spans.extend(word.chars().enumerate().map(|(i, letter)| {
-                Span::from(letter.to_string()).fg(if i.abs_diff(light) <= 1 { light_colour } else { colour })
-            }));
-            let who = if self.both_work() { format!("{} · ", self.asked.name()) } else { String::new() };
-            spans.push(Span::from(format!(" ({who}{}s · ↓ {} tokens)", elapsed.as_secs(), short_number(self.tokens.total()))).fg(DIM));
-            rows.push(Line::from(spans));
+            rows.push(thinking(&who, look(self.asked), self.ai_started.elapsed(), self.tokens.total(), self.history.len()));
             rows.push(Line::from(format!("  └  Tip: {}", TIPS[self.history.len() % TIPS.len()])).fg(DIM));
-        }
-
-        if self.asking {
-            rows.extend(self.agents.lines(width));
+            rows.extend(self.agents.lines(width, look(self.asked).0));
         }
         if let Some(other) = self.other.as_ref().filter(|other| other.asking) {
-            let (time, tokens) = (other.ai_started.elapsed(), short_number(other.tokens.total()));
-            let spin = SPINNER[(time.as_millis() / 180) as usize % SPINNER.len()];
-            let colour = ai_colour(other.asked);
-            rows.push(Line::from(vec![
-                Span::from(spin.to_string()).fg(colour),
-                Span::from(" ").fg(if time.as_millis() / 180 % 2 == 0 { colour } else { DIM }), // (redrawn, like above)
-                Span::from(format!("{} works too…", other.asked.name())).fg(colour),
-                Span::from(format!(" ({}s · ↓ {tokens} tokens)", time.as_secs())).fg(DIM),
-            ]));
-            rows.extend(other.agents.lines(width));
+            rows.push(Line::from(""));
+            rows.push(thinking(&format!("{} · ", other.asked.name()), look(other.asked), other.ai_started.elapsed(), other.tokens.total(), self.history.len() + 5));
+            rows.extend(other.agents.lines(width, look(other.asked).0));
         }
         let (waiting, clicks) = self.waiting_messages.lines(self.asking.then(|| self.waiting_messages.next_for().unwrap_or(self.asked)), width);
         words.extend(clicks.into_iter().map(|(i, word, click)| (rows.len() + i..rows.len() + i + 1, word.to_string(), click)));
@@ -850,7 +843,7 @@ impl App {
             }
             list_lines.push(Line::from(vec![
                 Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
-                Span::from(*name).fg(if picked { BLUE } else { TEXT }),
+                Span::styled(*name, row_style(picked, BLUE)),
                 Span::from(rest).fg(DIM),
                 Span::from(label).fg(DIM).italic(),
             ]));
@@ -891,13 +884,21 @@ impl App {
                 let picked = i == picker.selected;
                 let locked = crate::plan::locked(name); // grey: this plan can't use it
                 let about = if picker.pick == Pick::Effort { about.as_str() } else { "" }; // a model is just its name
-                let color = |normal| if locked { GREY } else if picked { BLUE } else { normal };
-                // Who should answer: each one in its own colour.
-                let name_color = if picker.pick == Pick::Who && i < 2 { ai_colour([Ai::Claude, Ai::Codex][i]) } else { color(TEXT) };
+                // Who should answer: each one in its own colour. Claude's models are Claude's, and ChatGPT's are Codex's.
+                let own = match picker.pick {
+                    Pick::Who if i < 2 => Some(ai_colour([Ai::Claude, Ai::Codex][i])),
+                    _ => None,
+                };
+                let colour = match picker.pick {
+                    Pick::Model | Pick::OtherModel => CLAUDE,
+                    Pick::ChatGpt => CODEX,
+                    _ => own.unwrap_or(BLUE),
+                };
+                let style = if locked { Style::new().fg(GREY) } else { row_style(picked, colour).fg(if picked { colour } else { own.unwrap_or(TEXT) }) };
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
-                    Span::from(format!("{:<4}{name:<14}", format!("{}.", i + 1))).style(if picked { Style::new().fg(name_color).bold() } else { Style::new().fg(name_color) }),
-                    Span::from(about).fg(color(DIM)),
+                    Span::from(format!("{:<4}{name:<14}", format!("{}.", i + 1))).style(style),
+                    Span::from(about).fg(if picked { colour } else { DIM }),
                 ]));
             }
             frame.render_widget(Paragraph::new(lines), popup);
@@ -928,8 +929,8 @@ impl App {
                 let picked = i == question.selected;
                 let row = Rect { y: card.y + 1 + lines.len() as u16, height: 1 + u16::from(!about.is_empty()), ..card };
                 self.clickable.push((row, Click::QuestionRow(i)));
-                let style = if picked { Style::new().fg(BLUE).bold() } else { Style::new().fg(TEXT) };
-                lines.push(Line::from(vec![Span::from(if picked { " ❯ " } else { "   " }).fg(BLUE), Span::styled(format!("{}. {label}", i + 1), style)]));
+                let row = format!("{}{}. {label}", if picked { " ❯ " } else { "   " }, i + 1);
+                lines.push(Line::styled(row, row_style(picked, ai_colour(self.asked))));
                 if !about.is_empty() {
                     lines.push(Line::from(format!("      {about}")).fg(DIM));
                 }
@@ -973,8 +974,8 @@ impl App {
             for (i, label) in crate::approve::OPTIONS.iter().enumerate() {
                 let picked = i == approval.selected;
                 self.clickable.push((Rect { y: card.y + 1 + lines.len() as u16, height: 1, ..card }, Click::ApprovalRow(i)));
-                let style = if picked { Style::new().fg(BLUE).bold() } else { Style::new().fg(TEXT) };
-                lines.push(Line::from(vec![Span::from(if picked { " ❯ " } else { "   " }).fg(BLUE), Span::styled(format!("{}. {label}", i + 1), style)]));
+                let row = format!("{}{}. {label}", if picked { " ❯ " } else { "   " }, i + 1);
+                lines.push(Line::styled(row, row_style(picked, ai_colour(self.asked))));
             }
             lines.extend([Line::from(""), Line::from(format!(" Enter to select · ↑/↓ to navigate · {}1-3 to pick · Esc to say no", if approval.pages > 1 { "←/→ other page · " } else { "" })).fg(DIM)]);
             let block = ratatui::widgets::Block::bordered()

@@ -180,6 +180,9 @@ impl Turn {
     fn open_chat(&self) -> Value {
         let old = std::fs::read_to_string(chat_path()).unwrap_or_default();
         let mut params = json!({"model": self.model.id, "cwd": self.folder, "sandbox": "read-only", "approvalPolicy": "on-request", "approvalsReviewer": "user"});
+        if let Some(talk) = crate::talk::for_codex().filter(|_| App::has_both()) {
+            params["config"] = talk; // the chat with Claude and the agents of both
+        }
         if self.resuming {
             params["threadId"] = json!(old.trim());
             params["excludeTurns"] = json!(true);

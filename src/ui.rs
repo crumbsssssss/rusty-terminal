@@ -1081,7 +1081,7 @@ impl App {
         let name = Rect { width: self.mode.name().len() as u16 + 10, height: 1, ..mode }; // "  ▸▸ claude mode"
         self.clickable.push((name.intersection(mode), Click::Mode));
         // On the right, like Claude Code: "● high · Haiku 5.5" (○ low, ◐ medium, ● higher).
-        // You have both AIs: "● high · Haiku 5.5 · GPT-6-Luna", each in its own colour, if there's room.
+        // You have both AIs: "● high · Haiku 5.5 · GPT-6-Luna", if there's room.
         if any_ai() {
             let width = |parts: &[(String, crate::ask::Pick, Color)]| parts.iter().map(|(text, _, _)| Span::from(text.as_str()).width() + 3).sum::<usize>() - 1;
             let mut parts = self.effort_and_models(self.can_pick_who() || self.both_work());
@@ -1136,7 +1136,7 @@ impl App {
             "medium" => "◐",
             _ => "●",
         };
-        let models = who.iter().map(|ai| (self.model_name(*ai), if *ai == Ai::Claude { Pick::Model } else { Pick::ChatGpt }, if both { ai_colour(*ai) } else { DIM }));
+        let models = who.iter().map(|ai| (self.model_name(*ai), if *ai == Ai::Claude { Pick::Model } else { Pick::ChatGpt }, DIM));
         std::iter::once((format!("{dot} {level}"), Pick::Effort, TEXT)).chain(models).collect()
     }
 }

@@ -127,6 +127,7 @@ term.type("pwd")
 term.see(home)
 ok("pwd")
 term.type("cd rust-practice")
+term.type("clear")  # so the next "Ran for" is this one
 term.type("new hello")
 term.see("Ran for", 60)
 term.type("cd hello")

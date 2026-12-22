@@ -1082,7 +1082,8 @@ impl App {
         self.clickable.push((name.intersection(mode), Click::Mode));
         // On the right, like Claude Code: "● high · Haiku 5.5" (○ low, ◐ medium, ● higher).
         // You have both AIs: "● high · Haiku 5.5 · GPT-6-Luna", if there's room.
-        if any_ai() {
+        // Only what you have: no Codex, no ChatGPT model; no Claude, no Claude model; neither, nothing at all.
+        if !self.effort_and_models(false).is_empty() {
             let width = |parts: &[(String, crate::ask::Pick, Color)]| parts.iter().map(|(text, _, _)| Span::from(text.as_str()).width() + 3).sum::<usize>() - 1;
             let mut parts = self.effort_and_models(self.can_pick_who() || self.both_work());
             // A narrow window: the "Esc twice" hint makes room first, then the second model.
@@ -1129,8 +1130,10 @@ impl App {
     /// What's at the bottom right, each part with the list a click opens: the effort, then one model or both.
     fn effort_and_models(&self, both: bool) -> Vec<(String, crate::ask::Pick, Color)> {
         use crate::ask::Pick;
-        let who = if both { vec![Ai::Claude, Ai::Codex] } else { vec![self.answering()] };
-        let level = self.effort_name(who[0]);
+        let mut who = if both { vec![Ai::Claude, Ai::Codex] } else { vec![self.answering()] };
+        who.retain(|ai| if *ai == Ai::Claude { crate::plan::ready() || crate::plan::app() } else { crate::codex::ready() });
+        let Some(first) = who.first() else { return Vec::new() };
+        let level = self.effort_name(*first);
         let dot = match level.as_str() {
             "low" => "○",
             "medium" => "◐",
@@ -1276,6 +1279,20 @@ mod tests {
         let level = app.effort_name(Ai::Claude);
         assert_eq!(look(&mut app, 110, &level).1, Some(Click::Setting(Pick::Effort)));
         assert!(!look(&mut app, 60, &gpt).0.contains(&gpt)); // no room: only the one you'd ask
+        // Only what you have shows: (Claude, the free Claude app, Codex) and then Claude's model, ChatGPT's, the effort (the free app says "free" there).
+        for (have, show) in [((true, false, true), [true, true, true]), ((true, false, false), [true, false, true]), ((false, false, true), [false, true, true]), ((false, true, false), [true, false, true]), ((false, false, false), [false, false, false])] {
+            crate::plan::TEST_READY.set(have.0);
+            crate::plan::TEST_APP.set(have.1);
+            crate::codex::TEST_READY.set(have.2);
+            let line = look(&mut app, 110, "").0;
+            assert_eq!([line.contains(&claude), line.contains(&gpt), line.contains(['○', '◐', '●'])], show, "{have:?} {line}");
+        }
+        // Also in the mode of one that's gone.
+        app.mode = crate::Mode::Claude;
+        assert!(!look(&mut app, 110, "").0.contains(&claude));
+        app.mode = crate::Mode::Rust;
+        crate::plan::TEST_READY.set(true);
+        crate::codex::TEST_READY.set(true);
         // A click on Claude's model opens Claude's list, also when Codex is the one you picked last.
         app.ai = Ai::Codex;
         app.open_setting(Pick::Model);

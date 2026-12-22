@@ -671,7 +671,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 56] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 57] = [
+    ("2.6.3", &["The bottom line only shows what you have: no Codex, no ChatGPT model; no Claude, no Claude model; neither, no effort"]),
     ("2.6.2", &["The model names in the bottom line are grey, like the rest of it"]),
     ("2.6.1", &[
         "While Claude or Codex works, just type to say more: no ask needed. Real commands still run",

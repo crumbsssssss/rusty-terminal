@@ -1,0 +1,24 @@
+# Checks what people send in with `submit`. Every new one is scanned and gets a comment with the result.
+# Nothing gets into the list by itself: Crumbs looks at it and adds the label "approved".
+name: Community
+on:
+  issues:
+    types: [opened, edited, labeled]
+permissions:
+  contents: write
+  issues: write
+concurrency:
+  group: community
+  cancel-in-progress: false
+jobs:
+  check:
+    if: startsWith(github.event.issue.title, '[community]') && (github.event.action != 'labeled' || github.event.label.name == 'approved')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan it, and add it to the list once it's approved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: "1"
+        run: python community/check.py

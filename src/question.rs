@@ -90,11 +90,11 @@ impl App {
         match question.options.get(question.selected) {
             Some((label, _)) => {
                 self.say(&format!("❯ {label}"), BLUE);
-                self.ask_claude(&format!("I pick: {label}"));
+                self.ask_who(self.asked, &format!("I pick: {label}")); // the one who asked
             }
             None => {
                 self.say(&question.text, BLUE);
-                self.set_input(if self.claude_mode { String::new() } else { "ask ".into() }); // your own answer goes to Claude like any ask
+                self.set_input(if self.mode.is_ai() { String::new() } else { format!("ask{} ", self.asked.name().to_lowercase()) }); // your own answer goes to Claude like any ask
             }
         }
     }

@@ -9,7 +9,8 @@ use ratatui::DefaultTerminal;
 use ratatui::style::Color;
 
 use crate::App;
-use crate::ask::Pick;
+use crate::ask::{Ai, Pick, any_ai};
+use crate::community::Tab;
 use crate::ui::{ACCENT, BLUE, ERROR, TEXT};
 
 // Places the Rust Academy book may be; `book` opens the first one that exists.
@@ -58,7 +59,9 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("claude", "", "Open Claude Code here (type rust there to come back)"),
     ("remote", "on/off", "Use Claude from your phone or claude.ai (Velora stays open)"),
     ("claudemode", "", "Same as claude"),
+    ("codex", "", "Open Codex here (type /quit there to come back)"),
     ("rust", "", "Come back to rust mode"),
+    ("python", "", "Go to python mode: the same commands, for Python projects"),
     ("cd", "FOLDER", "Go into a folder (cd .. goes back up)"),
     ("new", "NAME", "Make a new project"),
     ("run", "", "Build your project and start it"),
@@ -82,21 +85,29 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("git", "WORDS", "Run git, e.g. git status"),
     ("pwd", "", "Show which folder you are in"),
     ("askclaude", "QUESTION", "Ask Claude; it sees your screen, files and notes"),
-    ("ask", "QUESTION", "Same as askclaude"),
-    ("model", "", "Pick which Claude model ask uses"),
-    ("effort", "", "Pick how hard Claude thinks"),
-    ("usage", "", "Show your 5-hour and weekly Claude limits"),
+    ("askcodex", "QUESTION", "Ask Codex (ChatGPT); it sees your screen, files and notes"),
+    ("ask", "QUESTION", "Ask Claude or ChatGPT: the one whose model you picked"),
+    ("model", "", "Pick which model ask uses"),
+    ("effort", "", "Pick how hard it thinks"),
+    ("usage", "", "Show how much of your limits you used"),
     ("theme", "NAME", "Change the colours (type theme to see them all)"),
     ("color", "NAME #HEX", "Pick your own colours, the logo too (theme mine)"),
     ("logo", "PICTURE", "Use any picture as the logo (logo reset for the normal one)"),
     ("share", "", "Zip your project to send to a friend (without target)"),
+    ("community", "", "Projects, plugins and extensions from other people"),
+    ("projects", "", "Projects other people made: download one and try it"),
+    ("plugins", "", "Plugins: new commands for Velora"),
+    ("extensions", "", "Extensions: new looks for Velora"),
+    ("submit", "", "Send in your own project, plugin or extension"),
+    ("newplugin", "NAME", "Make a new plugin to start from"),
+    ("scan", "ZIP", "Check a zip for dangerous code before you use it"),
     ("github", "", "Open Velora's open-source code on GitHub"),
     ("changelog", "", "What is new in each version"),
     ("credits", "", "Who made Velora Terminal"),
     ("update", "", "Get the newest version of Velora"),
     ("guide", "", "Show the first-time guide again"),
-    ("why", "", "Claude explains your last error simply, without fixing it for you"),
-    ("newchat", "", "Start a new chat with Claude (it forgets the old one)"),
+    ("why", "", "Explains your last error simply, without fixing it for you"),
+    ("newchat", "", "Start a new chat (it forgets the old one)"),
     ("ultracode", "on/off", "Turn Ultracode on or off"),
     ("fastmode", "on/off", "Turn fast mode on or off"),
     ("notes", "", "Open NOTES.md in Notepad to plan your project"),
@@ -197,15 +208,28 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// Rust's own commands, which python mode doesn't have.
+pub(crate) fn is_rust_only(name: &str) -> bool {
+    let word = name.split(' ').next().unwrap_or("");
+    let tools = ["book", "cargo", "rustc", "rustup", "rustdoc", "rustfmt", "cargo-clippy"];
+    tools.contains(&word) || (!["git", "pwd"].contains(&word) && PROGRAMS.iter().any(|(program, _, _)| *program == word))
+}
+
+/// The commands to show in this language: its own, the ones for everything, and your plugins'.
+pub(crate) fn list(python: bool) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+    let own = if python { crate::python::COMMANDS } else { &[] };
+    let shared = COMMANDS.iter().filter(|(name, _, _)| shown(name) && !(python && (is_rust_only(name) || own.iter().any(|(own, _, _)| own == name))));
+    own.iter().chain(shared).chain(crate::community::plugin_commands()).collect()
+}
+
 /// The command closest to a misspelled word (at most 2 changes away), if any.
-pub(crate) fn closest(word: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+pub(crate) fn closest(word: &str, python: bool) -> Option<&'static (&'static str, &'static str, &'static str)> {
     let word = word.trim_start_matches('/');
     if word.chars().count() < 3 {
         return None; // short words like "ls" are near too many commands
     }
-    COMMANDS
-        .iter()
-        .filter(|(name, _, _)| shown(name))
+    list(python)
+        .into_iter()
         .map(|command| (distance(word, command.0), command))
         .filter(|(d, _)| *d <= 2)
         .min_by_key(|(d, _)| *d)
@@ -224,13 +248,16 @@ pub(crate) fn fill_in(args: &str) -> String {
 }
 
 /// What `why` asks. It teaches instead of fixing: the learner writes the code.
-const WHY: &str = "Look at the last error on my screen. In simple words for a Rust beginner: \
+const WHY: &str = "Look at the last error on my screen. In simple words for a beginner: \
 what does it mean, which file and line is it about, and what should I change? \
 Give a hint or a tiny example, but don't write the fixed code for me. If there's no error, say so.";
 
+/// Where help's lines about Rust end and the ones for every mode start.
+const HELP_SHARED: usize = 19;
+
 pub(crate) const HELP: &[&str] = &[
     "Type a command, e.g. run. Press Tab to see them all. Words in (brackets) are yours to fill in.",
-    "Projects:",
+    "Rust projects:",
     "  new NAME          make a new project, e.g. new hello",
     "  run               build your project and start it",
     "  build  release    build it (release = a fast, final version)",
@@ -247,10 +274,23 @@ pub(crate) const HELP: &[&str] = &[
     "Rust itself:",
     "  version  rustup   show your Rust version, or update Rust",
     "  book              open your Rust Academy book",
-    "Claude:",
+    "  python            go to python mode (Shift+Tab goes round)",
+    "Claude and ChatGPT:",
     "  claude            open Claude Code (type rust there to come back)",
+    "  codex             open Codex (type /quit there to come back)",
     "  remote  off       use Claude from your phone or claude.ai; remote off stops it",
-    "  ask QUESTION      ask Claude; it sees your screen, files and notes, and remembers the chat",
+    "  ask QUESTION      ask Claude or ChatGPT; it sees your screen, files and notes",
+    "  askclaude  askcodex   the same, but you choose who answers",
+    "  why               explains your last error in simple words (you fix it)",
+    "  newchat           start a new chat (it forgets the old one)",
+    "  usage             how much of your limits you used",
+    "  model  effort     pick the model, or how hard it thinks",
+    "Community:",
+    "  community         projects, plugins and extensions from other people",
+    "  submit            send in your own",
+    "  newplugin NAME    make a new plugin to start from",
+    "  scan ZIP          check a zip for dangerous code before you use it",
+    "Velora:",
     "  theme NAME        change the colours (type theme to see them all)",
     "  color NAME #HEX   pick your own colours, the logo too (color shows them all)",
     "  logo PICTURE      use any picture as the logo; logo reset brings the normal one back",
@@ -260,10 +300,6 @@ pub(crate) const HELP: &[&str] = &[
     "  credits           who made Velora Terminal",
     "  update            get the newest version of Velora",
     "  guide             show the first-time guide again",
-    "  why               Claude explains your last error in simple words (you fix it)",
-    "  newchat           start a new chat (Claude forgets the old one)",
-    "  usage             your 5-hour and weekly Claude limits",
-    "  model  effort     pick Claude's model, or how hard it thinks",
     "Plans:",
     "  notes             open NOTES.md in Notepad to plan your project",
     "  note TEXT         add a line to NOTES.md",
@@ -275,10 +311,10 @@ pub(crate) const HELP: &[&str] = &[
     "  anything else     runs as a PowerShell command",
     "  clear  exit       clear the screen, or close",
     "  Ctrl+R            search the commands you typed before",
-    "  Shift+Tab         claude mode: just type to talk to Claude",
+    "  Shift+Tab         the next mode: rust, python, claude or codex (the ones you have)",
     "  drag the mouse    select text; then Ctrl+C copies it (Ctrl+V pastes)",
     "  Ctrl+A            select what you typed (type to replace it, Ctrl+C to copy it)",
-    "  Esc               stop Claude while it answers",
+    "  Esc               stop an answer",
 ];
 
 /// What one line of input asks for.
@@ -303,9 +339,17 @@ pub(crate) enum Action {
     Exit,
     Claude,
     Rust,
+    Python,
+    NewPython(String),
+    /// Just a line to show, e.g. why this can't work here.
+    Say(String),
     Book,
-    /// askclaude: a question for Claude, answered in Velora's output.
-    Ask(String),
+    Codex,
+    /// A question, answered in Velora's output. None: whoever you picked a model of.
+    Ask(Option<Ai>, String),
+    Community(crate::community::Tab),
+    NewPlugin(String),
+    Scan(String),
     /// model / effort: choose what ask uses.
     Model,
     Effort,
@@ -335,10 +379,22 @@ pub(crate) fn parse(input: &str) -> Action {
         "claude" | "claudemode" => return Action::Claude,
         "remote" | "remotecontrol" => return Action::Remote(arg != "off"),
         "rust" => return Action::Rust,
+        "python" | "pythonmode" if arg.is_empty() => return Action::Python,
         "book" => return Action::Book,
         "cd" => return Action::Cd(arg.trim_matches(['"', '\'']).to_string()),
-        "askclaude" | "ask" if arg.is_empty() => return Action::Usage("ask QUESTION   e.g. ask what does &mut mean?"),
-        "askclaude" | "ask" => return Action::Ask(arg.to_string()),
+        "askclaude" | "askcodex" | "ask" if arg.is_empty() => return Action::Usage("ask QUESTION   e.g. ask what does &mut mean?"),
+        "ask" => return Action::Ask(None, arg.to_string()),
+        "askclaude" => return Action::Ask(Some(Ai::Claude), arg.to_string()),
+        "askcodex" => return Action::Ask(Some(Ai::Codex), arg.to_string()),
+        "codex" | "codexmode" => return Action::Codex,
+        "community" | "projects" => return Action::Community(Tab::Projects),
+        "plugins" => return Action::Community(Tab::Plugins),
+        "extensions" => return Action::Community(Tab::Extensions),
+        "submit" => return Action::Community(Tab::Submit),
+        "newplugin" if arg.is_empty() => return Action::Usage("newplugin NAME   e.g. newplugin dice"),
+        "newplugin" => return Action::NewPlugin(arg.to_string()),
+        "scan" if arg.is_empty() => return Action::Usage("scan ZIP   e.g. scan C:\\Downloads\\game.zip (or drag the file in)"),
+        "scan" => return Action::Scan(arg.trim_matches('"').to_string()),
         "model" => return Action::Model,
         "effort" => return Action::Effort,
         "usage" => return Action::Limits,
@@ -373,6 +429,8 @@ pub(crate) fn parse(input: &str) -> Action {
         Some((_, _, Some(usage))) if arg.is_empty() => Action::Usage(usage),
         Some((_, program, _)) if arg.is_empty() => Action::Shell(program.to_string()),
         Some((_, program, _)) => Action::Shell(format!("{program} {arg}")),
+        // A command from a plugin you installed. Velora's own names always win.
+        None if let Some(run) = crate::community::plugin_command(cmd, arg) => Action::Shell(run),
         // With a "/" it was meant as a Velora command; without one it's a normal shell line like `dir`.
         None if word.starts_with('/') => Action::Unknown(word.to_string()),
         None => Action::Shell(input.to_string()),
@@ -446,17 +504,33 @@ pub(crate) fn color_lines() -> Vec<(String, Color)> {
 }
 
 /// Commands that need Claude: hidden from people without Claude Code and a paid plan.
-const CLAUDE_COMMANDS: &[&str] = &["claude", "remote", "askclaude", "ask", "model", "effort", "usage", "why", "newchat", "ultracode", "fastmode", "Shift+Tab"];
+const CLAUDE_COMMANDS: &[&str] = &["claude", "claudemode", "remote", "askclaude", "ultracode"];
+/// Commands that need Codex.
+const CODEX_COMMANDS: &[&str] = &["codex", "askcodex"];
+/// Commands that need one of them.
+const AI_COMMANDS: &[&str] = &["ask", "model", "effort", "usage", "why", "newchat", "fastmode"];
 
-/// Should this command be shown? (Claude's only when Claude is ready.)
+/// Should this command be shown? (Claude's only with Claude, ChatGPT's only with Codex.)
 pub(crate) fn shown(name: &str) -> bool {
     let word = name.trim_start_matches('/').split(' ').next().unwrap_or("");
-    crate::plan::ready() || !CLAUDE_COMMANDS.contains(&word)
+    (crate::plan::ready() || !CLAUDE_COMMANDS.contains(&word)) && (crate::codex::ready() || !CODEX_COMMANDS.contains(&word)) && (any_ai() || !AI_COMMANDS.contains(&word))
 }
 
 impl Action {
-    fn needs_claude(&self) -> bool {
-        matches!(self, Action::Claude | Action::Remote(_) | Action::Ask(_) | Action::Model | Action::Effort | Action::Limits | Action::NewChat | Action::Why | Action::Switch(..))
+    /// What this needs and you don't have, as a line to show.
+    fn missing(&self) -> Option<&'static str> {
+        match self {
+            Action::Claude | Action::Remote(_) | Action::Ask(Some(Ai::Claude), _) | Action::Switch("ultracode", _) if !crate::plan::ready() => {
+                Some("That needs Claude Code and a Claude Pro, Max or Ultra plan: https://claude.com/pricing")
+            }
+            Action::Codex | Action::Ask(Some(Ai::Codex), _) if !crate::codex::ready() => {
+                Some("That needs Codex, signed in with your ChatGPT account: https://developers.openai.com/codex (then open Velora again)")
+            }
+            Action::Ask(..) | Action::Model | Action::Effort | Action::Limits | Action::NewChat | Action::Why | Action::Switch(..) if !any_ai() => {
+                Some("That needs Claude Code with a paid Claude plan (https://claude.com/pricing), or Codex signed in with ChatGPT.")
+            }
+            _ => None,
+        }
     }
 }
 
@@ -490,6 +564,8 @@ impl App {
             self.say("  why              Claude explains your last error simply", ACCENT);
             self.say("  Ask Claude about this   click it under any error", ACCENT);
             self.say("  claude           open Claude Code itself (type velora to come back)", ACCENT);
+        } else if crate::codex::program().is_some() {
+            self.say("✓ Codex is on this computer. Signed in with ChatGPT, it helps you learn Rust: ask, why and codex mode.", ACCENT);
         } else {
             self.say("Claude Code isn't on this computer. If you have Claude Pro, install Claude Code", ACCENT);
             self.say("and Velora will use it to help you with Rust: ask, why, and Ask Claude under errors.", ACCENT);
@@ -506,7 +582,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 37] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 38] = [
+    ("2.1.0", &["community: projects, plugins and extensions from other people. Everything is scanned before you use it", "submit: send in your own, with a title and a description", "codex mode: Shift+Tab, codex and askcodex, if you have Codex", "model has the ChatGPT models too, and ask works with Claude or ChatGPT", "python mode: Shift+Tab or python. new, run, test and add work for Python, and each project keeps its own packages", "A program's question (like Your name?) shows before you answer it"]),
     ("2.0.10", &["The edge around the window keeps the theme's colour, so no black edge in light themes", "\"copied\" shows when you press Ctrl+C, not already when you select", "Money is shorter: $0 or $1.5 instead of $0.0000"]),
     ("2.0.9", &["Ctrl+C no longer closes Velora. It copies, or stops a running program; type exit to close"]),
     ("2.0.8", &["Copy: drag over any text, then Ctrl+C (it says how many chars)", "Paste: several lines at once no longer run one by one", "Changing the theme no longer minimises the window", "The tab's icon follows the theme right away, like the logo and the taskbar"]),
@@ -553,19 +630,39 @@ pub(crate) fn data_dir() -> PathBuf {
 impl App {
     /// Does one Action. Returns true when the app should quit.
     pub(crate) fn handle(&mut self, action: Action, terminal: &mut DefaultTerminal) -> io::Result<bool> {
-        if !crate::plan::ready() && action.needs_claude() {
-            self.say("That needs Claude Code and a Claude Pro, Max or Ultra plan: https://claude.com/pricing", ACCENT);
+        if let Some(why) = action.missing() {
+            self.say(why, ACCENT);
             return Ok(false);
         }
         match action {
             Action::Exit => return Ok(true),
             // Indented help lines start with command names, which ui.rs shows in blue.
-            Action::Help => HELP
+            Action::Help => {
+                let python = self.python;
+                HELP[..1]
                 .iter()
+                .chain(if python { crate::python::HELP } else { &HELP[1..HELP_SHARED] })
+                .chain(&HELP[HELP_SHARED..])
+                .filter(|line| !(python && ["  cargo rustc rustup", "All Rust tools:"].iter().any(|rust| line.starts_with(rust))))
                 .filter(|line| shown(line.split_whitespace().next().unwrap_or("")))
-                .for_each(|line| self.say(&fill_in(line), if line.starts_with("  ") { BLUE } else { TEXT })),
+                .for_each(|line| self.say(&fill_in(line), if line.starts_with("  ") { BLUE } else { TEXT }));
+            }
             Action::Clear => self.lines.clear(),
-            Action::Rust => self.say("You're already in rust mode.", ACCENT),
+            Action::Rust if self.mode == crate::Mode::Rust => self.say("You're already in rust mode.", ACCENT),
+            Action::Rust => {
+                self.set_mode(crate::Mode::Rust);
+                self.say("Rust mode: run, new and add are cargo's now.", ACCENT);
+            }
+            Action::Python if self.mode == crate::Mode::Python => self.say("You're already in python mode. Type rust to go back.", ACCENT),
+            Action::Python => {
+                self.set_mode(crate::Mode::Python);
+                self.say("Python mode: run, new and add are for Python now. Type rust to go back.", ACCENT);
+            }
+            Action::NewPython(name) => match crate::python::new_project(&name) {
+                Ok(()) => self.say(&format!("Made {name}. Type cd {name}, then run. Your code is in main.py."), ACCENT),
+                Err(why) => self.say(&format!("x {why}"), ERROR),
+            },
+            Action::Say(line) => self.say(&line, ACCENT),
             Action::Claude => self.open_claude(terminal)?,
             Action::Remote(true) if crate::remote::is_on() => self.say("Remote Control is already on. Type remote off to stop it.", ACCENT),
             Action::Remote(true) => {
@@ -575,9 +672,16 @@ impl App {
             Action::Remote(false) if !crate::remote::is_on() => self.say("Remote Control isn't on.", ACCENT),
             Action::Remote(false) => crate::remote::stop(),
             // ask uses the saved model and effort; change them with the model and effort commands.
-            Action::Ask(question) => self.ask_claude(&question),
-            // why: a fixed question about the error on screen (Claude sees the last 100 lines).
-            Action::Why => self.ask_claude(WHY),
+            Action::Ask(who, question) => self.ask_who(who.unwrap_or(self.ai()), &question),
+            Action::Codex => self.open_codex(terminal)?,
+            Action::Community(tab) => self.open_community(terminal, tab)?,
+            Action::NewPlugin(name) => match crate::community::new_plugin(&name) {
+                Ok(lines) => lines.iter().for_each(|line| self.say(line, ACCENT)),
+                Err(why) => self.say(&format!("x {why}"), ERROR),
+            },
+            Action::Scan(file) => self.scan_file(Path::new(&file)),
+            // why: a fixed question about the error on screen (it sees the last 100 lines).
+            Action::Why => self.ask(WHY),
             Action::Guide => self.guide(),
             Action::Changelog => {
                 self.say("What's new in Velora Terminal (newest first):", ACCENT);
@@ -609,18 +713,21 @@ impl App {
             Action::Credits => {
                 self.say(concat!("Velora Terminal v", env!("CARGO_PKG_VERSION")), ACCENT);
                 self.say("Made by Crumbs, who built everything.", ACCENT);
-                self.say("A terminal for learning Rust, with Claude to help when you get stuck.", ACCENT);
+                self.say("A terminal for learning Rust, with Claude or ChatGPT to help when you get stuck.", ACCENT);
                 self.say("Open source on GitHub: https://github.com/crumbsssssss/velora-terminal", ACCENT);
             }
-            Action::Theme(name) => match crate::ui::THEMES.iter().find(|(theme, _)| *theme == name) {
-                Some((theme, _)) => {
-                    self.use_theme(theme);
+            Action::Theme(name) => match crate::community::theme_names().into_iter().chain(crate::ui::THEMES.map(|(theme, _)| theme.to_string())).find(|theme| *theme == name) {
+                Some(theme) => {
+                    self.use_theme(&theme);
                     self.say(&format!("Theme: {theme}"), ACCENT);
                 }
                 None => {
                     self.say("Pick a theme, e.g. theme rust:", ACCENT);
                     for (theme, about) in crate::ui::THEMES {
                         self.say(&format!("  {theme:<9} {about}"), BLUE);
+                    }
+                    for theme in crate::community::theme_names() {
+                        self.say(&format!("  {theme:<9} an extension you added"), BLUE);
                     }
                 }
             },
@@ -664,14 +771,20 @@ impl App {
             }
             Action::NewChat => {
                 let _ = std::fs::remove_file(crate::ask::chat_path());
-                self.say("New chat: Claude forgets what you asked before.", ACCENT);
+                let _ = std::fs::remove_file(crate::codex::chat_path());
+                self.say("New chat: what you asked before is forgotten.", ACCENT);
             }
             Action::Model => self.open_picker(Pick::Model, None),
             Action::Effort => self.open_picker(Pick::Effort, None),
-            Action::Limits => match crate::ask::usage_line() {
-                Some(line) => self.say(&line, ACCENT),
-                None => self.say("No usage yet: it updates each time you ask Claude something.", ACCENT),
-            },
+            Action::Limits => {
+                let none = || "no usage yet: it updates each time you ask something".to_string();
+                if crate::plan::ready() {
+                    self.say(&format!("Claude: {}", crate::ask::usage_line().unwrap_or_else(none)), ACCENT);
+                }
+                if crate::codex::ready() {
+                    self.say(&format!("ChatGPT: {}", crate::codex::usage_line().unwrap_or_else(none)), ACCENT);
+                }
+            }
             Action::Switch(name, on) => match crate::ask::switch(name, on) {
                 Ok(on) => self.say(&format!("{} {}", if name == "fast" { "Fast mode" } else { "Ultracode" }, if on { "on" } else { "off" }), ACCENT),
                 Err(e) => self.say(&format!("x Could not save the setting: {e}"), ERROR),
@@ -698,7 +811,7 @@ impl App {
             Action::Usage(usage) => self.say(&format!("This command needs more. Usage: {usage}"), ERROR),
             Action::Unknown(cmd) => {
                 let word = cmd.trim_start_matches('/');
-                match closest(word) {
+                match closest(word, self.python) {
                     Some(command) => self.say(
                         &format!("x Unknown command '{word}'. Did you mean {}?  Usage: {}", command.0, syntax(command)),
                         ERROR,
@@ -748,7 +861,7 @@ impl App {
     /// Claude mode: Claude Code (with all its own commands) takes over this window.
     /// Typing velora (or /exit) in Claude brings Velora Terminal back.
     /// Switches to a theme: the screen, the window, the logo, the icons and the taskbar button.
-    fn use_theme(&mut self, theme: &str) {
+    pub(crate) fn use_theme(&mut self, theme: &str) {
         self.theme = theme.to_string();
         crate::ui::window_background(theme);
         self.show_logo();
@@ -799,28 +912,16 @@ impl App {
     fn share(&mut self) {
         let Ok(folder) = std::env::current_dir() else { return };
         let Some(name) = folder.file_name().map(|n| n.to_string_lossy().to_string()) else { return };
-        if !folder.join("Cargo.toml").exists() {
+        if !folder.join("Cargo.toml").exists() && !crate::python::is_project(&folder) {
             return self.say("Go into a project first (cd NAME), then type share.", ACCENT);
         }
-        let desktop = ["OneDrive\\Desktop", "Desktop"].map(|d| home().join(d)).into_iter().find(|d| d.exists()).unwrap_or_else(home);
+        let desktop = desktop();
         let zip = desktop.join(format!("{name}.zip"));
-        let _ = std::fs::remove_file(&zip); // a fresh zip, not one added to
-        // Windows' own tar makes zip files (-a picks the format from ".zip").
-        let tar = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join("tar.exe");
-        let made = Command::new(tar)
-            .args(["-a", "-c", "-f"])
-            .arg(&zip)
-            .args(["--exclude=target", "--exclude=.git", "-C"])
-            .arg(folder.parent().unwrap_or(&folder))
-            .arg(&name)
-            .stdin(std::process::Stdio::null())
-            .output();
-        match made {
-            Ok(out) if out.status.success() => self.say(
+        match zip_folder(&folder, &zip) {
+            Ok(()) => self.say(
                 &format!("Zipped {name} to {} (without target and .git). Send it to a friend: they unzip it, go into it and type run.", zip.display()),
                 ACCENT,
             ),
-            Ok(out) => self.say(&format!("x Could not zip it: {}", String::from_utf8_lossy(&out.stderr).trim()), ERROR),
             Err(e) => self.say(&format!("x Could not zip it: {e}"), ERROR),
         }
     }
@@ -835,25 +936,30 @@ impl App {
         terminal.clear()
     }
 
-    fn open_claude(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
-        // Claude takes over the whole window, so a running program's output would get mixed in.
-        if self.busy() {
-            return Ok(());
-        }
-        // Save the screen so Claude can read what happened here, and give Claude a rust command.
+    /// Saves the screen so Claude or Codex can read what happened here. Gives the note that tells them so.
+    pub(crate) fn save_log(&mut self, back: &str) -> io::Result<String> {
         let dir = data_dir();
         std::fs::create_dir_all(&dir)?;
         let log = dir.join("log.txt");
         let text: String = self.lines.iter().map(|(line, _)| format!("{line}\n")).collect();
         std::fs::write(&log, text)?;
-
-        let note = format!(
-            "The user switched here from Velora Terminal, their Rust terminal app (\"rust mode\"). Everything it \
+        Ok(format!(
+            "The user switched here from Velora Terminal, their terminal app for learning Rust and Python. Everything it \
              showed this session (their commands and output, including compiler errors) is in {}. Read that \
-             file when they ask about what happened there. They are learning Rust: explain simply. To go back to rust mode \
-             they type velora or /velora (or /exit).",
-            log.display()
-        );
+             file when they ask about what happened there. They are learning {}: explain simply. To go back to Velora \
+             they type {back}.",
+            log.display(),
+            self.language()
+        ))
+    }
+
+    fn open_claude(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
+        // Claude takes over the whole window, so a running program's output would get mixed in.
+        if self.busy() {
+            return Ok(());
+        }
+        let note = self.save_log("velora or /velora (or /exit)")?;
+        let dir = data_dir();
         // A hook that runs this same program when a prompt is sent: on rust it drops a flag file.
         // The settings go in a file: passed as text on the command line, Windows mangles the quotes.
         let flag = dir.join("go-rust");
@@ -865,15 +971,10 @@ impl App {
         }
         std::fs::write(&settings, json)?;
 
-        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
-        crate::ui::window_background("claude"); // Claude Code uses the window's own colours
-        ratatui::restore();
-        // Claude switches the window's keyboard into special modes; save them so we can put them back.
-        let input_mode = console_input_mode();
         let folder = claude_dir()?;
         // Say why when it isn't the current folder: Claude can't remember trusting the home folder.
         let why = if std::env::current_dir().ok() == Some(folder.clone()) { "" } else { " (not home, so Claude remembers you trust it)" };
-        println!("Claude mode in {}{why}. All of Claude's commands work here. Type velora to go back.\n", folder.display());
+        let intro = format!("Claude mode in {}{why}. All of Claude's commands work here. Type velora to go back.\n", folder.display());
         let start = |program: &Path| {
             Command::new(program)
                 .current_dir(&folder)
@@ -887,44 +988,75 @@ impl App {
         };
         // Claude's installer puts it in ~\.local\bin, which isn't always on PATH.
         let local = home().join(".local").join("bin").join("claude.exe");
-        let result = start("claude".as_ref())
-            .or_else(|e| if local.exists() { start(&local) } else { Err(e) })
-            .and_then(|mut claude| loop {
-                // Wait for Claude to exit by itself (/exit), or close it when velora was typed.
-                if claude.try_wait()?.is_some() {
-                    return Ok(());
-                }
-                if flag.exists() {
-                    let _ = std::fs::remove_file(&flag);
-                    claude.kill()?;
-                    claude.wait()?;
-                    return Ok(());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            });
+        self.take_over(terminal, "Claude Code", &intro, Some(&flag), || start("claude".as_ref()).or_else(|e| if local.exists() { start(&local) } else { Err(e) }))
+    }
 
-        // Claude may have been closed mid-way, so undo the keyboard and mouse modes it left on.
+    /// Gives this window to another program (Claude Code or Codex) until it ends, or until `flag`
+    /// appears, and then brings Velora's screen back.
+    pub(crate) fn take_over(&mut self, terminal: &mut DefaultTerminal, name: &str, intro: &str, flag: Option<&Path>, start: impl FnOnce() -> io::Result<std::process::Child>) -> io::Result<()> {
+        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture);
+        crate::ui::window_background("claude"); // it uses the window's own colours
+        ratatui::restore();
+        // It switches the window's keyboard into special modes; save them so we can put them back.
+        let input_mode = console_input_mode();
+        println!("{intro}");
+        let result = start().and_then(|mut program| loop {
+            // Wait for it to exit by itself (/exit), or close it when velora was typed.
+            if program.try_wait()?.is_some() {
+                return Ok(());
+            }
+            if let Some(flag) = flag.filter(|flag| flag.exists()) {
+                let _ = std::fs::remove_file(flag);
+                program.kill()?;
+                program.wait()?;
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        });
+
+        // It may have been closed mid-way, so undo the keyboard and mouse modes it left on.
         reset_terminal(input_mode);
-        *terminal = ratatui::init();
-        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::EnableMouseCapture);
-        crate::ui::window_background(&self.theme);
-        let _ = ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::terminal::SetTitle("Velora Terminal"));
-        self.logo_dirty = true; // the screen was cleared, so the logo picture too
-        terminal.clear()?;
-        // Throw away keys pressed while Claude was closing, so they don't land in the input box.
+        self.come_back(terminal)?;
+        // Throw away keys pressed while it was closing, so they don't land in the input box.
         while ratatui::crossterm::event::poll(std::time::Duration::ZERO)? {
             ratatui::crossterm::event::read()?;
         }
         match result {
-            Ok(()) => self.say("Back in rust mode.", ACCENT),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => self.say(
+            Ok(()) => self.say(&format!("Back in {} mode.", self.mode.name()), ACCENT),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && name == "Claude Code" => self.say(
                 "Claude Code isn't installed (no `claude` command found). Get it from https://claude.com/claude-code",
                 Color::LightRed,
             ),
-            Err(e) => self.say(&format!("Could not start Claude Code: {e}"), Color::LightRed),
+            Err(e) => self.say(&format!("Could not start {name}: {e}"), Color::LightRed),
         }
         Ok(())
     }
+}
+
+/// Your Desktop, also when OneDrive keeps it.
+pub(crate) fn desktop() -> PathBuf {
+    ["OneDrive\\Desktop", "Desktop"].map(|d| home().join(d)).into_iter().find(|d| d.exists()).unwrap_or_else(home)
+}
+
+/// Windows' own tar, which also makes and opens zip files.
+pub(crate) fn tar() -> Command {
+    let mut tar = Command::new(PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join("tar.exe"));
+    tar.stdin(std::process::Stdio::null());
+    tar
+}
+
+/// Zips a folder, without what gets made again anyway (target, .venv) and .git.
+pub(crate) fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_file(zip); // a fresh zip, not one added to
+    let made = tar()
+        .args(["-a", "-c", "-f"]) // -a picks the format from ".zip"
+        .arg(zip)
+        .args(["--exclude=target", "--exclude=.git", "--exclude=.venv", "--exclude=__pycache__", "-C"])
+        .arg(folder.parent().unwrap_or(folder))
+        .arg(folder.file_name().unwrap_or_default())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if made.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&made.stderr).trim().to_string()) }
 }
 
 /// The Windows console's keyboard (input) mode, so it can be put back after Claude changes it.
@@ -1054,8 +1186,10 @@ mod tests {
         assert_eq!(parse("/explain E0382"), Action::Shell("rustc --explain E0382".into()));
         assert_eq!(parse("/git status"), Action::Shell("git status".into()));
         assert_eq!(parse("git log --oneline"), Action::Shell("git log --oneline".into()));
-        assert_eq!(parse("ask what is a crate?"), Action::Ask("what is a crate?".into()));
-        assert_eq!(parse("/askclaude  why?"), Action::Ask("why?".into()));
+        assert_eq!(parse("ask what is a crate?"), Action::Ask(None, "what is a crate?".into()));
+        assert_eq!(parse("/askclaude  why?"), Action::Ask(Some(Ai::Claude), "why?".into()));
+        assert_eq!(parse("askcodex why?"), Action::Ask(Some(Ai::Codex), "why?".into()));
+        assert_eq!(parse("submit"), Action::Community(Tab::Submit));
         assert_eq!(parse("model"), Action::Model);
         assert_eq!(parse("fastmode on"), Action::Switch("fast", Some(true)));
         assert_eq!(parse("ultracode off"), Action::Switch("ultracode", Some(false)));
@@ -1086,12 +1220,12 @@ mod tests {
         assert_eq!(distance("", "abc"), 3);
         assert_eq!(distance("same", "same"), 0);
         for (typo, meant) in [("buld", "build"), ("clipy", "clippy"), ("claud", "claude"), ("rnu", "run"), ("/tset", "test")] {
-            assert_eq!(closest(typo).map(|c| c.0), Some(meant), "{typo}");
+            assert_eq!(closest(typo, false).map(|c| c.0), Some(meant), "{typo}");
         }
-        assert_eq!(closest("cargos").map(|c| c.0), Some("cargo"));
-        assert_eq!(closest("rustcc").map(|c| c.0), Some("rustc"));
-        assert_eq!(closest("xyzzy"), None);
-        assert_eq!(closest("ls"), None);
+        assert_eq!(closest("cargos", false).map(|c| c.0), Some("cargo"));
+        assert_eq!(closest("rustcc", false).map(|c| c.0), Some("rustc"));
+        assert_eq!(closest("xyzzy", false), None);
+        assert_eq!(closest("ls", false), None);
         assert_eq!(syntax(&("add", "<crate>", "")), "add <crate>");
         assert_eq!(syntax(&("askclaude", "QUESTION", "")), "askclaude (question)");
         assert_eq!(fill_in("NAME --lib"), "(name) --lib");

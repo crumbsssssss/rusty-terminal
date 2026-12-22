@@ -8,16 +8,18 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::App;
-use crate::ask::{EFFORTS, MODELS, Pick};
+use crate::{App, Mode};
+use crate::ask::{Ai, EFFORTS, Pick, any_ai};
 
 // The colours, picked from Claude Code's screen. Change them here to restyle the whole app.
 pub const ACCENT: Color = Color::Rgb(215, 119, 87); // Claude's salmon: notices and the mode line
+pub const SKY: Color = Color::Rgb(90, 165, 230); // python mode
+pub const GREEN: Color = Color::Rgb(25, 180, 140); // codex mode
 pub const BLUE: Color = Color::Rgb(177, 185, 249); // highlighted words, like command names
 pub const TEXT: Color = Color::Rgb(220, 220, 220); // normal text
 pub const ERROR: Color = Color::Rgb(255, 107, 107); // errors: red bar and red text
 const GREY: Color = Color::Rgb(85, 85, 85); // a model your plan can't use
-const DIM: Color = Color::Rgb(136, 136, 136); // paths, hints, descriptions, "└"
+pub(crate) const DIM: Color = Color::Rgb(136, 136, 136); // paths, hints, descriptions, "└"
 const COMMAND_BG: Color = Color::Rgb(55, 55, 55); // the gray band behind commands the user ran
 const SELECTED: Color = Color::Rgb(38, 79, 120); // behind the input after Ctrl+A
 const CODE: Color = Color::Rgb(140, 150, 205); // code blocks in Claude's answers
@@ -63,8 +65,9 @@ const PALETTES: [(&str, [(u8, u8, u8); 8]); 10] = [
 /// `background` is true for a cell's background colour.
 pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
     let rgb = |r, g, b| Color::Rgb(r, g, b);
-    if theme == "mine" {
-        let slot = crate::mytheme::slot; // your own colours, in the same order as SLOTS in mytheme.rs
+    if let Some(colours) = crate::mytheme::of(theme) {
+        // Your own colours, or an extension's, in the same order as SLOTS in mytheme.rs.
+        let slot = |i: usize| rgb(colours[i][0], colours[i][1], colours[i][2]);
         return match color {
             ACCENT => slot(0),
             BLUE => slot(1),
@@ -130,6 +133,16 @@ pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
     }
 }
 
+/// Last of all, the theme recolours every cell of the finished screen.
+pub(crate) fn paint(theme: &str, frame: &mut Frame) {
+    if theme != "claude" {
+        for cell in frame.buffer_mut().content.iter_mut() {
+            cell.fg = themed(theme, cell.fg, false);
+            cell.bg = themed(theme, cell.bg, true);
+        }
+    }
+}
+
 /// Windows Terminal draws a thin border (its padding) outside the app, in its own colour, black by
 /// default. This asks it to use the theme's background there too (OSC 11), or its own again (OSC 111).
 pub(crate) fn window_background(theme: &str) {
@@ -150,12 +163,12 @@ const SPINNER: [char; 10] = ['·', '✢', '*', '✶', '✻', '✽', '✻', '✶'
 const SHIMMER: Color = Color::Rgb(245, 178, 150); // the lighter salmon that sweeps across the verb
 // Shown under the thinking line, one per question.
 const TIPS: [&str; 6] = [
-    "Press Esc to stop Claude",
-    "Type usage to see your 5-hour and weekly limits",
-    "Type effort to make Claude think harder or faster",
+    "Press Esc to stop the answer",
+    "Type usage to see your limits",
+    "Type effort for harder or faster thinking",
     "Type note (text) to add an idea to your NOTES.md",
-    "Claude can read your project's files, so ask about them",
-    "Type model to pick a different Claude",
+    "It can read your project's files, so ask about them",
+    "Type model to pick a different model",
 ];
 const VERBS: [&str; 12] = [
     "Thinking", "Pondering", "Crafting", "Brewing", "Musing", "Cooking", "Noodling", "Percolating", "Rusting", "Forging", "Tinkering", "Mulling",
@@ -313,16 +326,16 @@ fn is_problem(text: &str, color: Color) -> bool {
 }
 
 /// Under a finished block of error lines: a clickable "? Ask Claude about this" row.
-fn end_problem(rows: &mut Vec<Line<'static>>, click_rows: &mut Vec<(usize, Click)>, problem: &mut Vec<String>) {
-    if problem.is_empty() || !crate::plan::ready() {
+fn end_problem(rows: &mut Vec<Line<'static>>, click_rows: &mut Vec<(usize, Click)>, problem: &mut Vec<String>, ai: Ai) {
+    if problem.is_empty() || !any_ai() {
         problem.clear();
-        return; // no Claude: no "Ask Claude" link
+        return; // nobody to ask: no "Ask Claude" link
     }
     click_rows.push((rows.len(), Click::AskAbout(problem.join("\n"))));
     // A blue link-like line right under the red ones.
     rows.push(Line::from(vec![
         Span::from("  ? ").fg(BLUE).bold(),
-        Span::from("Ask Claude about this").fg(BLUE).underlined(),
+        Span::from(format!("Ask {} about this", ai.name())).fg(BLUE).underlined(),
         Span::from(" ›").fg(BLUE),
     ]));
     problem.clear();
@@ -343,6 +356,9 @@ pub(crate) fn link_in(text: &str) -> Option<String> {
 
 /// What a click on this line does: open its link, or its file or folder. And the text to underline.
 fn click_in(text: &str) -> Option<(String, Click)> {
+    if let Some((path, place)) = crate::python::place_in(text) {
+        return Some((path, Click::File(place)));
+    }
     match link_in(text) {
         Some(link) => Some((link.clone(), Click::Link(link))),
         None => file_in(text).map(|place| (place.clone(), Click::File(place))),
@@ -442,6 +458,8 @@ impl App {
         // What Claude used since Velora was opened: it starts at 0 every time.
         let spent = if crate::plan::ready() {
             format!(" · {} tokens · {} since opening", short_number(self.spent.0), money(self.spent.1))
+        } else if crate::codex::ready() {
+            format!(" · {} tokens since opening", short_number(self.spent.0)) // ChatGPT has no price per answer
         } else {
             String::new()
         };
@@ -450,14 +468,14 @@ impl App {
                 Span::from("Velora Terminal").fg(TEXT).bold(),
                 Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM),
             ]),
-            Line::from(format!("{} · {} mode{spent}", self.rust_version, if self.claude_mode { "claude" } else { "rust" })).fg(DIM),
+            Line::from(format!("{} · {} mode{spent}", self.rust_version, self.mode.name())).fg(DIM),
             Line::from(cwd).fg(DIM),
         ];
         // The logo picture goes in the empty corner on the left (main.rs draws it after the frame).
         self.logo_at = (header_height > 0).then_some((header.x, header.y));
         let text = Rect { x: header.x + self.logo_columns, width: header.width.saturating_sub(self.logo_columns), ..header };
         frame.render_widget(Paragraph::new(head), text);
-        if crate::plan::ready() && header_height > 0 {
+        if any_ai() && header_height > 0 {
             let name = Rect { x: text.x + self.rust_version.chars().count() as u16 + 3, y: text.y + 1, width: 11, height: 1 };
             self.clickable.push((name.intersection(text), Click::Mode)); // the mode's name up here too
         }
@@ -473,7 +491,7 @@ impl App {
             if is_problem(text, *color) {
                 problem.push(text.clone());
             } else {
-                end_problem(&mut rows, &mut click_rows, &mut problem);
+                end_problem(&mut rows, &mut click_rows, &mut problem, self.ai());
             }
             if text.starts_with("  ↑ Velora v") {
                 click_rows.push((rows.len(), Click::Update));
@@ -524,7 +542,7 @@ impl App {
             }
         }
 
-        end_problem(&mut rows, &mut click_rows, &mut problem);
+        end_problem(&mut rows, &mut click_rows, &mut problem, self.ai());
 
         // While Claude works: "✻ Pondering… (12s · ↓ 340 tokens)" and a tip under it, like Claude Code.
         if self.asking {
@@ -616,16 +634,18 @@ impl App {
             let title = match picker.pick {
                 Pick::Model => "Pick a Claude model",
                 Pick::OtherModel => "Pick an older Claude model",
-                Pick::Effort => "Pick how hard Claude thinks",
+                Pick::ChatGpt => "Pick a ChatGPT model",
+                Pick::Effort => "Pick how hard it thinks",
             };
+            let choices = picker.pick.rows();
             let mut lines = vec![Line::from(vec![Span::from(format!("  {title}")).fg(TEXT).bold(), Span::from(step).fg(DIM)])];
-            for (i, (name, about)) in picker.pick.rows().iter().enumerate() {
+            for (i, (name, about)) in choices.iter().enumerate() {
                 let row = Rect { y: popup.y + 1 + i as u16, height: 1, ..popup };
                 self.clickable.retain(|(_, click)| !matches!(click, Click::ListRow(_))); // the picker covers the list
                 self.clickable.push((row, Click::PickerRow(i)));
                 let picked = i == picker.selected;
                 let locked = crate::plan::locked(name); // grey: this plan can't use it
-                let about = if picker.pick == Pick::Effort { *about } else { "" }; // a model is just its name
+                let about = if picker.pick == Pick::Effort { about.as_str() } else { "" }; // a model is just its name
                 let color = |normal| if locked { GREY } else if picked { BLUE } else { normal };
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
@@ -655,7 +675,7 @@ impl App {
             let block = ratatui::widgets::Block::bordered()
                 .border_type(ratatui::widgets::BorderType::Rounded)
                 .border_style(Style::new().fg(DIM))
-                .title(Span::from(" Claude asks ").fg(ACCENT).bold());
+                .title(Span::from(format!(" {} asks ", self.asked.name())).fg(ACCENT).bold());
             frame.render_widget(ratatui::widgets::Clear, card);
             frame.render_widget(Paragraph::new(lines).block(block), card);
         }
@@ -678,7 +698,7 @@ impl App {
             let block = ratatui::widgets::Block::bordered()
                 .border_type(ratatui::widgets::BorderType::Rounded)
                 .border_style(Style::new().fg(DIM))
-                .title(Span::from(" Claude wants to make a change ").fg(ACCENT).bold());
+                .title(Span::from(format!(" {} wants to make a change ", self.asked.name())).fg(ACCENT).bold());
             frame.render_widget(ratatui::widgets::Clear, card);
             frame.render_widget(Paragraph::new(lines).block(block), card);
         }
@@ -731,7 +751,12 @@ impl App {
 
         // Mode line. Ctrl+C stops a running program.
         let mut spans = vec![
-            if self.claude_mode { Span::from("  ▸▸ claude mode").fg(ACCENT) } else { Span::from("  ▸▸ rust mode").fg(BLUE) },
+            Span::from(format!("  ▸▸ {} mode", self.mode.name())).fg(match self.mode {
+                Mode::Rust => BLUE,
+                Mode::Python => SKY,
+                Mode::Claude => ACCENT,
+                Mode::Codex => GREEN,
+            }),
             // The model and effort ask uses.
             Span::from(format!(
                 "{}{}",
@@ -741,44 +766,34 @@ impl App {
             .fg(DIM),
         ];
         if self.approval.is_some() {
-            spans.push(Span::from("  · Claude wants to make a change").fg(ACCENT));
+            spans.push(Span::from(format!("  · {} wants to make a change", self.asked.name())).fg(ACCENT));
         } else if self.question.is_some() {
-            spans.push(Span::from("  · Claude is asking you something").fg(ACCENT));
+            spans.push(Span::from(format!("  · {} is asking you something", self.asked.name())).fg(ACCENT));
         } else if self.picker.is_some() {
             spans.push(Span::from("  · ↑/↓ choose · Enter confirm · Esc cancel").fg(DIM));
         } else if self.asking {
-            spans.push(Span::from("  ● asking Claude…").fg(ACCENT).bold());
+            spans.push(Span::from(format!("  ● asking {}…", self.asked.name())).fg(ACCENT).bold());
             spans.push(Span::from(" (Esc to stop)").fg(DIM));
         } else if self.running.is_some() {
             spans.push(Span::from("  ● running…").fg(ACCENT).bold());
             spans.push(Span::from(" (type to send input · Ctrl+C to stop)").fg(DIM));
         } else if !list.is_empty() {
             spans.push(Span::from("  · ↑/↓ pick · Tab/Enter fill in · Esc close").fg(DIM));
-        } else if self.claude_mode {
-            spans.push(Span::from("  · just type to talk to Claude · Shift+Tab rust mode").fg(DIM));
-        } else if crate::plan::ready() {
-            spans.push(Span::from("  · Tab commands · Shift+Tab claude mode · ↑/↓ history").fg(DIM));
+        } else if self.mode.is_ai() {
+            spans.push(Span::from(format!("  · just type to talk to {} · Shift+Tab {} mode", self.ai().name(), self.mode.next().name())).fg(DIM));
         } else {
-            spans.push(Span::from("  · Tab commands · PgUp/PgDn scroll · ↑/↓ history").fg(DIM));
+            spans.push(Span::from(format!("  · Tab commands · Shift+Tab {} mode · ↑/↓ history", self.mode.next().name())).fg(DIM));
         }
         frame.render_widget(Line::from(spans), mode);
-        if crate::plan::ready() {
-            let name = Rect { width: if self.claude_mode { 16 } else { 14 }, height: 1, ..mode }; // "  ▸▸ claude mode"
-            self.clickable.push((name.intersection(mode), Click::Mode));
-        }
+        let name = Rect { width: self.mode.name().len() as u16 + 10, height: 1, ..mode }; // "  ▸▸ claude mode"
+        self.clickable.push((name.intersection(mode), Click::Mode));
         // On the right, like Claude Code: "● high · Haiku 5.5" (○ low, ◐ medium, ● higher).
         let (effort, model) = self.effort_and_model();
-        if crate::plan::ready() {
+        if any_ai() {
             frame.render_widget(Line::from(vec![Span::from(effort).fg(TEXT), Span::from(model).fg(DIM)]).right_aligned(), mode);
         }
 
-        // Last, the theme recolours every cell of the finished screen.
-        if self.theme != "claude" {
-            for cell in frame.buffer_mut().content.iter_mut() {
-                cell.fg = themed(&self.theme, cell.fg, false);
-                cell.bg = themed(&self.theme, cell.bg, true);
-            }
-        }
+        paint(&self.theme, frame);
     }
 
     /// The two clickable parts at the bottom right: ("○ low", " · Haiku 5.5  ").
@@ -789,12 +804,12 @@ impl App {
             "medium" => "◐",
             _ => "●",
         };
-        (format!("{dot} {level}"), format!(" · {}  ", MODELS[self.model].0))
+        (format!("{dot} {level}"), format!(" · {}  ", self.model_name()))
     }
 
     /// What a click at (column, row) on a screen this big lands on, at the bottom right.
     pub(crate) fn clicked(&self, column: u16, row: u16, width: u16, height: u16) -> Option<crate::ask::Pick> {
-        if row + 1 != height || self.picker.is_some() || !crate::plan::ready() {
+        if row + 1 != height || self.picker.is_some() || !any_ai() {
             return None;
         }
         let (effort, model) = self.effort_and_model();
@@ -993,13 +1008,14 @@ mod tests {
         let mut app = crate::App::new();
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         let size = ratatui::layout::Size::new(100, 30);
-        for claude in [true, false] {
+        crate::codex::TEST_READY.set(true);
+        for mode in [Mode::Python, Mode::Claude, Mode::Codex, Mode::Rust] {
             terminal.draw(|frame| app.draw(frame)).unwrap();
             let area = app.clickable.iter().find(|(_, click)| *click == Click::Mode).unwrap().0;
             let click = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: area.x + 6, row: area.y, modifiers: KeyModifiers::NONE };
             app.mouse(click, size);
             app.mouse(MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), ..click }, size);
-            assert_eq!(app.claude_mode, claude);
+            assert_eq!(app.mode, mode);
         }
     }
 
@@ -1021,6 +1037,7 @@ mod tests {
     #[test]
     #[ignore] // makes pictures, run with: cargo test -- --ignored previews
     fn previews() {
+        crate::community::example_pages(|name, draw| save_drawing(name, "claude", 0, draw));
         let mut app = crate::App::new();
         save_preview(&mut app, "1-start");
 
@@ -1093,10 +1110,23 @@ mod tests {
         app.open_picker(crate::ask::Pick::OtherModel, None);
         save_preview(&mut app, "7-picker-other");
         app.picker = None;
-        app.claude_mode = true;
+        app.mode = Mode::Claude;
         app.set_input("what is a crate?".into());
         save_preview(&mut app, "7-claude-mode");
-        app.claude_mode = false;
+        crate::codex::TEST_READY.set(true);
+        app.mode = Mode::Python;
+        app.python = true;
+        app.set_input("r".into());
+        save_preview(&mut app, "14-python-mode");
+        app.set_input(String::new());
+        app.python = false;
+        app.mode = Mode::Codex;
+        save_preview(&mut app, "14-codex-mode");
+        app.open_picker(crate::ask::Pick::Model, None);
+        save_preview(&mut app, "14-codex-models");
+        app.picker = None;
+        app.mode = Mode::Rust;
+        crate::codex::TEST_READY.set(false);
         app.set_input(String::new());
 
         // Then Claude works, with its answer streaming in.

@@ -15,13 +15,11 @@ pub(crate) const CREAM: [u8; 3] = [245, 230, 200];
 
 /// The logo's colours for a theme: (tile top-left, tile bottom-right, the ">_").
 fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
-    match theme {
-        "claude" => return (BROWN, BROWN, CREAM), // the default theme has the default logo
-        "mine" => {
-            let (tile, mark) = crate::mytheme::logo();
-            return (tile, tile, mark); // exactly the colours you picked
-        }
-        _ => {}
+    if theme == "claude" {
+        return (BROWN, BROWN, CREAM); // the default theme has the default logo
+    }
+    if let Some(own) = crate::mytheme::of(theme) {
+        return (own[8], own[8], own[9]); // exactly the colours you (or an extension) picked
     }
     let accent = match crate::ui::themed(theme, crate::ui::ACCENT, false) {
         Color::Rgb(r, g, b) => [r, g, b],
@@ -231,7 +229,7 @@ pub(crate) fn icon_path(theme: &str) -> std::path::PathBuf {
             std::hash::Hash::hash(&picture, &mut hasher);
             format!("own-{:x}", std::hash::Hasher::finish(&hasher))
         }
-        None if theme == "mine" => format!("mine-{}-prompt", crate::mytheme::tag()),
+        None if let Some(own) = crate::mytheme::of(theme) => format!("{theme}-{}-prompt", crate::mytheme::tag(own)),
         None => format!("{theme}-prompt"), // the names without "-prompt" had the V
     };
     crate::commands::data_dir().join("icons").join(format!("{name}.ico"))

@@ -4,8 +4,6 @@
 
 use std::sync::Mutex;
 
-use ratatui::style::Color;
-
 use crate::commands::data_dir;
 
 /// Each colour you can pick: its name, what it colours, and where it starts (Claude's colours).
@@ -48,26 +46,13 @@ pub(crate) fn hex(c: [u8; 3]) -> String {
 /// Your colours: from my-theme.txt the first time, then from memory.
 pub(crate) fn colours() -> [[u8; 3]; 10] {
     let mut saved = COLOURS.lock().unwrap_or_else(|e| e.into_inner());
-    *saved.get_or_insert_with(|| {
-        let mut colours = SLOTS.map(|(_, _, start)| start);
-        let text = std::fs::read_to_string(path()).unwrap_or_default();
-        for line in text.lines() {
-            if let Some((name, value)) = line.split_once(' ')
-                && let Some(i) = SLOTS.iter().position(|(slot, _, _)| *slot == name)
-                && let Some(c) = parse_hex(value)
-            {
-                colours[i] = c;
-            }
-        }
-        colours
-    })
+    *saved.get_or_insert_with(|| read(&std::fs::read_to_string(path()).unwrap_or_default()))
 }
 
 fn save(colours: [[u8; 3]; 10]) -> std::io::Result<()> {
     *COLOURS.lock().unwrap_or_else(|e| e.into_inner()) = Some(colours);
-    let text: String = SLOTS.iter().zip(colours).map(|((name, _, _), c)| format!("{name} {}\n", hex(c))).collect();
     std::fs::create_dir_all(data_dir())?;
-    std::fs::write(path(), text)
+    std::fs::write(path(), text(colours))
 }
 
 /// "color accent #ff8800": sets one colour. Says what went wrong if the name or hex code is off.
@@ -83,22 +68,61 @@ pub(crate) fn reset() -> std::io::Result<()> {
     save(SLOTS.map(|(_, _, start)| start))
 }
 
-/// A colour of the screen in your theme (the same roles as the built-in themes).
-pub(crate) fn slot(i: usize) -> Color {
-    let [r, g, b] = colours()[i];
-    Color::Rgb(r, g, b)
-}
-
-/// The logo's tile and mark, and a short tag of them for the icon's file name
+/// A short tag of the logo's tile and mark, for the icon's file name
 /// (a new name each time, because Windows remembers an icon by its file).
-pub(crate) fn logo() -> ([u8; 3], [u8; 3]) {
-    let colours = colours();
-    (colours[8], colours[9])
+pub(crate) fn tag(colours: [[u8; 3]; 10]) -> String {
+    format!("{}{}", hex(colours[8]), hex(colours[9])).replace('#', "")
 }
 
-pub(crate) fn tag() -> String {
-    let (tile, mark) = logo();
-    format!("{}{}", hex(tile), hex(mark)).replace('#', "")
+/// The extension theme that was used last, so drawing doesn't read its file for every letter.
+static EXTENSION: Mutex<Option<(String, [[u8; 3]; 10])>> = Mutex::new(None);
+
+/// Where extensions from the community are: one file of colours each.
+pub(crate) fn extension_path(name: &str) -> std::path::PathBuf {
+    data_dir().join("themes").join(format!("{name}.txt"))
+}
+
+/// The colours of "mine" or of an extension. None for Velora's own themes.
+pub(crate) fn of(theme: &str) -> Option<[[u8; 3]; 10]> {
+    if theme == "mine" {
+        return Some(colours());
+    }
+    let mut last = EXTENSION.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((name, colours)) = &*last
+        && name == theme
+    {
+        return Some(*colours);
+    }
+    if crate::ui::THEMES.iter().any(|(name, _)| *name == theme) {
+        return None;
+    }
+    let colours = read(&std::fs::read_to_string(extension_path(theme)).ok()?);
+    *last = Some((theme.to_string(), colours));
+    Some(colours)
+}
+
+/// An extension was added or removed: read it from its file again.
+pub(crate) fn forget_extension() {
+    *EXTENSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Your colours as the text of a theme file.
+pub(crate) fn text(colours: [[u8; 3]; 10]) -> String {
+    SLOTS.iter().zip(colours).map(|((name, _, _), c)| format!("{name} {}\n", hex(c))).collect()
+}
+
+/// Reads a theme file; a colour that isn't in it stays Velora's own.
+fn read(text: &str) -> [[u8; 3]; 10] {
+    let mut colours = SLOTS.map(|(_, _, start)| start);
+    for line in text.lines() {
+        if let Some((name, value)) = line.split_once(' ')
+            && let Some(i) = SLOTS.iter().position(|(slot, _, _)| *slot == name)
+            && let Some(c) = parse_hex(value)
+        {
+            colours[i] = c;
+        }
+    }
+    colours
 }
 
 /// Previews use these colours without touching your saved ones.

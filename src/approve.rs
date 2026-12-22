@@ -36,8 +36,23 @@ impl Approval {
             "Write" => ("Create or replace file".into(), path),
             "Edit" | "MultiEdit" => ("Edit file".into(), path),
             "Bash" | "PowerShell" => ("Run a command".into(), self.input["description"].as_str().unwrap_or("").to_string()),
+            // Codex: one change can cover a few files.
+            "FileChange" => {
+                let changes = self.changes();
+                let what = match changes.first().map(|change| change["kind"]["type"].as_str().unwrap_or("")) {
+                    _ if changes.len() > 1 => "Change files",
+                    Some("add") => "Create file",
+                    Some("delete") => "Delete file",
+                    _ => "Edit file",
+                };
+                (what.into(), changes.iter().map(|change| short(change["path"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "))
+            }
             other => (format!("Use {other}"), path),
         }
+    }
+
+    fn changes(&self) -> &[Value] {
+        self.input["changes"].as_array().map_or(&[], Vec::as_slice)
     }
 
     /// The change itself, a few lines: new lines green with +, removed lines red with -.
@@ -52,6 +67,20 @@ impl Approval {
                 old.chain(new).collect()
             }
             "Bash" | "PowerShell" => vec![(format!("$ {}", self.input["command"].as_str().unwrap_or("")), Color::White)],
+            "FileChange" => self
+                .changes()
+                .iter()
+                .flat_map(|change| {
+                    // A new file comes as its text; an edit comes as a diff, with + and - already there.
+                    let new = change["kind"]["type"] == "add";
+                    change["diff"].as_str().unwrap_or("").lines().filter(|line| !line.starts_with("@@")).map(move |line| match line.chars().next() {
+                        _ if new => (format!("+ {line}"), green),
+                        Some('+') => (format!("+ {}", &line[1..]), green),
+                        Some('-') => (format!("- {}", &line[1..]), red),
+                        _ => (format!(" {line}"), Color::Gray),
+                    })
+                })
+                .collect(),
             _ => vec![(self.input.to_string().chars().take(200).collect(), Color::Gray)],
         };
         if lines.len() > PREVIEW_LINES {
@@ -109,8 +138,12 @@ impl App {
         let (what, target) = approval.title();
         let (mark, color) = if allow { ("✓", crate::ui::BLUE) } else { ("x", crate::ui::ERROR) };
         self.say(&format!("{mark} {what}: {target}"), color);
+        let answer = match self.asked {
+            crate::ask::Ai::Claude => reply(&approval.id, allow, &approval.input),
+            crate::ask::Ai::Codex => crate::codex::reply(&approval.id, allow),
+        };
         if let Some(running) = &mut self.running {
-            running.send_line(&reply(&approval.id, allow, &approval.input));
+            running.send_line(&answer);
         }
     }
 }

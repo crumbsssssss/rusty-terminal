@@ -5,12 +5,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
 
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Color;
 
-use crate::App;
+use crate::{App, Mode};
 use crate::commands::{NOTES, claude_dir, data_dir, home};
 use crate::ui::{ACCENT, ANSWER};
 
@@ -141,21 +140,60 @@ pub(crate) fn save_settings(path: &Path, model: usize, effort: usize) -> io::Res
     std::fs::write(path, format!("model={}\neffort={}\n", MODELS[model].1, EFFORTS[effort].0))
 }
 
+/// Who answers: Claude, or Codex (ChatGPT).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Ai {
+    Claude,
+    Codex,
+}
+
+impl Ai {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Ai::Claude => "Claude",
+            Ai::Codex => "Codex",
+        }
+    }
+}
+
+/// Who `ask` goes to in rust mode, and the ChatGPT model you picked: "codex gpt-6-luna".
+fn ai_path() -> PathBuf {
+    data_dir().join("ai.txt")
+}
+
+pub(crate) fn load_ai() -> (Ai, String) {
+    let text = std::fs::read_to_string(ai_path()).unwrap_or_default();
+    let (ai, model) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+    (if ai == "codex" { Ai::Codex } else { Ai::Claude }, model.to_string())
+}
+
+/// Is there anyone to ask? (Claude, ChatGPT or both)
+pub(crate) fn any_ai() -> bool {
+    crate::plan::ready() || crate::codex::ready()
+}
+
 /// Which choice the picker asks for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Pick {
     Model,
     OtherModel, // the older models, opened by the "Other models" row
+    ChatGpt,    // the ChatGPT models, only for people with Codex
     Effort,
 }
 
 impl Pick {
     /// The rows to choose from: (name, a few words about it).
-    pub(crate) fn rows(self) -> &'static [(&'static str, &'static str)] {
+    pub(crate) fn rows(self) -> Vec<(String, String)> {
+        let own = |rows: &[(&str, &str)]| rows.iter().map(|(name, about)| (name.to_string(), about.to_string())).collect::<Vec<_>>();
         match self {
-            Pick::Model => &MODELS[..=OTHER],
-            Pick::OtherModel => &MODELS[OTHER + 1..],
-            Pick::Effort => &EFFORTS,
+            Pick::Model if crate::codex::ready() => [own(&MODELS[..=OTHER]), own(&[("ChatGPT models", "")])].concat(),
+            Pick::Model => own(&MODELS[..=OTHER]),
+            Pick::OtherModel => own(&MODELS[OTHER + 1..]),
+            Pick::ChatGpt => {
+                let back = if crate::plan::ready() { own(&[("Claude models", "")]) } else { Vec::new() };
+                crate::codex::models().into_iter().map(|model| (model.name, String::new())).chain(back).collect()
+            }
+            Pick::Effort => own(&EFFORTS),
         }
     }
 }
@@ -263,9 +301,10 @@ impl TokenCount {
 }
 
 /// Everything Claude is told: the instruction, the screen, your notes, then your question.
-fn ask_prompt(screen: &str, notes: &str, question: &str) -> String {
+pub(crate) fn ask_prompt(screen: &str, notes: &str, question: &str, language: &str) -> String {
     let how_to_ask = crate::question::HOW_TO_ASK;
-    let mut prompt = format!("{INSTRUCTION} {how_to_ask}\n\nThe last lines of their terminal:\n{screen}\n");
+    let instruction = INSTRUCTION.replace("a Rust beginner", &format!("a {language} beginner"));
+    let mut prompt = format!("{instruction} {how_to_ask}\n\nThe last lines of their terminal:\n{screen}\n");
     if !notes.trim().is_empty() {
         prompt += &format!("Their project notes ({NOTES}):\n{notes}\n\n");
     }
@@ -275,7 +314,14 @@ fn ask_prompt(screen: &str, notes: &str, question: &str) -> String {
 impl App {
     /// Opens the picker. ask passes its question; `model` and `effort` pass None.
     pub(crate) fn open_picker(&mut self, pick: Pick, question: Option<String>) {
+        // With codex in charge, "model" means the ChatGPT models. There's a row to Claude's in there.
+        let pick = if pick == Pick::Model && self.picker.is_none() && self.ai() == Ai::Codex { Pick::ChatGpt } else { pick };
+        self.open_list(pick, question);
+    }
+
+    fn open_list(&mut self, pick: Pick, question: Option<String>) {
         let selected = match pick {
+            Pick::ChatGpt => crate::codex::models().iter().position(|model| model.id == self.gpt).unwrap_or(0),
             Pick::Model => self.model.min(OTHER), // an older model is behind the "Other models" row
             Pick::OtherModel => self.model.saturating_sub(OTHER + 1),
             Pick::Effort => self.effort,
@@ -292,34 +338,91 @@ impl App {
             KeyCode::Down => picker.selected = (picker.selected + 1).min(last),
             KeyCode::Esc => return self.say("(cancelled)", Color::DarkGray),
             KeyCode::Enter => {
-                let name = picker.pick.rows()[picker.selected].0;
-                if crate::plan::locked(name) {
-                    self.say_locked(name);
+                let name = picker.pick.rows()[picker.selected].0.clone();
+                if crate::plan::locked(&name) {
+                    self.say_locked(&name);
                     self.picker = Some(picker); // pick another one
                     return;
                 }
                 match picker.pick {
-                    Pick::Model if picker.selected == OTHER => return self.open_picker(Pick::OtherModel, picker.question),
-                    Pick::OtherModel if OTHER + 1 + picker.selected == NEWEST => return self.open_picker(Pick::Model, picker.question),
-                    Pick::Model => self.model = picker.selected,
-                    Pick::OtherModel => self.model = OTHER + 1 + picker.selected,
+                    Pick::Model if picker.selected == OTHER => return self.open_list(Pick::OtherModel, picker.question),
+                    Pick::Model if picker.selected > OTHER => return self.open_list(Pick::ChatGpt, picker.question),
+                    Pick::OtherModel if OTHER + 1 + picker.selected == NEWEST => return self.open_list(Pick::Model, picker.question),
+                    Pick::ChatGpt => match crate::codex::models().into_iter().nth(picker.selected) {
+                        None => return self.open_list(Pick::Model, picker.question), // the last row: Claude's models
+                        Some(model) => {
+                            self.gpt = model.id;
+                            self.use_ai(Ai::Codex);
+                        }
+                    },
+                    Pick::Model | Pick::OtherModel => {
+                        self.model = if picker.pick == Pick::Model { picker.selected } else { OTHER + 1 + picker.selected };
+                        self.use_ai(Ai::Claude);
+                    }
                     Pick::Effort => self.effort = picker.selected,
                 }
                 // ask chooses the effort next.
                 if picker.pick != Pick::Effort && picker.question.is_some() {
-                    return self.open_picker(Pick::Effort, picker.question);
+                    return self.open_list(Pick::Effort, picker.question);
                 }
-                if let Err(e) = save_settings(&settings_path(), self.model, self.effort) {
+                let ai = format!("{} {}", self.ai.name().to_lowercase(), self.gpt);
+                if let Err(e) = save_settings(&settings_path(), self.model, self.effort).and_then(|_| std::fs::write(ai_path(), ai)) {
                     self.say(&format!("Could not save the settings: {e}"), Color::LightRed);
                 }
                 return match picker.question {
-                    Some(question) => self.ask_claude(&question),
-                    None => self.say(&format!("Claude will use {} with {} effort.", MODELS[self.model].0, EFFORTS[self.effort].0), ACCENT),
+                    Some(question) => self.ask(&question),
+                    None => self.say(&format!("{} will use {} with {} effort.", self.ai().name(), self.model_name(), EFFORTS[self.effort].0), ACCENT),
                 };
             }
             _ => {}
         }
         self.picker = Some(picker); // still choosing
+    }
+
+    /// Who gets your question: the mode you're in decides, and in rust mode the model you picked.
+    pub(crate) fn ai(&self) -> Ai {
+        match self.mode {
+            Mode::Claude => Ai::Claude,
+            Mode::Codex => Ai::Codex,
+            _ if crate::codex::ready() && (self.ai == Ai::Codex || !crate::plan::ready()) => Ai::Codex,
+            _ => Ai::Claude,
+        }
+    }
+
+    /// Picking a model of the other AI also moves you out of this one's mode.
+    fn use_ai(&mut self, ai: Ai) {
+        self.ai = ai;
+        if self.mode.is_ai() {
+            self.mode = if ai == Ai::Codex { Mode::Codex } else { Mode::Claude };
+        }
+    }
+
+    pub(crate) fn language(&self) -> &'static str {
+        if self.python { "Python" } else { "Rust" }
+    }
+
+    pub(crate) fn model_name(&self) -> String {
+        match self.ai() {
+            Ai::Claude => MODELS[self.model].0.to_string(),
+            Ai::Codex => self.gpt_model().map_or("ChatGPT".into(), |model| model.name),
+        }
+    }
+
+    pub(crate) fn ask(&mut self, question: &str) {
+        self.ask_who(self.ai(), question);
+    }
+
+    pub(crate) fn ask_who(&mut self, ai: Ai, question: &str) {
+        match ai {
+            Ai::Claude => self.ask_claude(question),
+            Ai::Codex => self.ask_codex(question),
+        }
+    }
+
+    /// The end of this screen, so "why did that fail?" makes sense to whoever answers.
+    pub(crate) fn last_lines(&self) -> String {
+        let first = self.lines.len().saturating_sub(100);
+        self.lines[first..].iter().map(|(line, _)| format!("{line}\n")).collect()
     }
 
     fn say_locked(&mut self, model: &str) {
@@ -338,15 +441,13 @@ impl App {
         // Fable can still be the saved model from before, on a bigger plan.
         if crate::plan::locked(MODELS[self.model].0) {
             self.say_locked(MODELS[self.model].0);
-            return self.open_picker(Pick::Model, Some(question.to_string())); // then it asks with the new one
+            return self.open_list(Pick::Model, Some(question.to_string())); // then it asks with the new one
         }
-        // Claude sees the end of this screen, so "why did that fail?" makes sense to it.
-        let first = self.lines.len().saturating_sub(100);
-        let screen: String = self.lines[first..].iter().map(|(line, _)| format!("{line}\n")).collect();
+        let screen = self.last_lines();
         let notes = std::fs::read_to_string(NOTES).unwrap_or_default();
         // Ultracode is switched on by its keyword in the question.
         let question = if is_on("ultracode") { format!("ultracode {question}") } else { question.to_string() };
-        let prompt = ask_prompt(&screen, &notes, &question);
+        let prompt = ask_prompt(&screen, &notes, &question, self.language());
         // Fast mode is a Claude Code setting; it goes in a file because Windows mangles quotes in arguments.
         let fast = data_dir().join("ask-settings.json");
         let fast_on = is_on("fast") && std::fs::write(&fast, r#"{"fastMode":true}"#).is_ok();
@@ -381,12 +482,8 @@ impl App {
                 running.send_line(r#"{"type":"control_request","request_id":"hello","request":{"subtype":"initialize"}}"#);
                 let message = serde_json::json!({"type": "user", "message": {"role": "user", "content": prompt}});
                 running.send_line(&message.to_string());
-                self.allow_changes = false;
                 self.running = Some(running);
-                self.asking = true; // ui.rs shows the "* Thinking…" line until Claude is done
-                self.answer_open = false;
-                self.tokens = TokenCount::default();
-                self.started = Instant::now(); // don't count the time spent in the picker
+                self.start_answer(Ai::Claude);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => self.say(
                 "Claude Code isn't installed (no `claude` command found). Get it from https://claude.com/claude-code",
@@ -446,7 +543,7 @@ impl App {
             }
             Stream::Limits(five, week) => {
                 let _ = save_usage(five, week);
-                self.limits = Some((five, week));
+                self.limits = Some(format!("5h {:.0}% · week {:.0}%", five * 100.0, week * 100.0));
             }
             Stream::Other => {}
         }
@@ -454,7 +551,7 @@ impl App {
 
     /// Adds a piece of the answer. Pieces end mid-line, so the first part goes on the end of the
     /// last answer line, and each "\n" starts a new line.
-    fn add_answer(&mut self, text: &str) {
+    pub(crate) fn add_answer(&mut self, text: &str) {
         for (i, piece) in text.split('\n').enumerate() {
             let piece = piece.replace('\t', "    ");
             match self.lines.last_mut() {
@@ -558,6 +655,45 @@ mod tests {
     }
 
     #[test]
+    fn chatgpt_models_show_only_with_codex() {
+        let names = |pick: Pick| pick.rows().into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        assert!(!names(Pick::Model).contains(&"ChatGPT models".to_string()));
+        crate::codex::TEST_READY.set(true);
+        assert_eq!(names(Pick::ChatGpt), ["GPT-6-Luna", "GPT-5.6-Luna", "Claude models"]);
+        let mut app = App::new();
+        (app.ai, app.mode) = (Ai::Claude, Mode::Claude);
+        app.open_picker(Pick::Model, Some("why?".into()));
+        app.picker.as_mut().unwrap().selected = OTHER + 1; // ChatGPT models
+        app.picker_key(KeyCode::Enter);
+        app.picker.as_mut().unwrap().selected = 1;
+        app.picker_key(KeyCode::Enter); // goes on to the effort, so nothing is saved
+        assert_eq!((app.gpt.as_str(), app.ai(), app.mode), ("gpt-5.6-luna", Ai::Codex, Mode::Codex));
+        assert_eq!(app.model_name(), "GPT-5.6-Luna");
+        // In codex mode the list opens on ChatGPT's models, and its last row goes to Claude's.
+        app.picker = None;
+        app.open_picker(Pick::Model, None);
+        assert_eq!(app.picker.as_ref().unwrap().pick, Pick::ChatGpt);
+        app.picker.as_mut().unwrap().selected = 2;
+        app.picker_key(KeyCode::Enter);
+        assert_eq!(app.picker.as_ref().unwrap().pick, Pick::Model);
+    }
+
+    #[test]
+    fn ask_needs_claude_or_chatgpt() {
+        let mut app = App::new();
+        (app.ai, app.mode) = (Ai::Codex, Mode::Rust);
+        assert_eq!(app.ai(), Ai::Claude); // Codex was picked before, but it isn't here now
+        crate::codex::TEST_READY.set(true);
+        assert_eq!(app.ai(), Ai::Codex);
+        app.ai = Ai::Claude;
+        crate::plan::TEST_READY.set(false);
+        assert_eq!(app.ai(), Ai::Codex); // only ChatGPT
+        assert!(any_ai());
+        crate::codex::TEST_READY.set(false);
+        assert!(!any_ai());
+    }
+
+    #[test]
     fn fable_is_locked_on_pro() {
         let mut app = App::new();
         app.model = 0;
@@ -583,9 +719,10 @@ mod tests {
 
     #[test]
     fn prompt_has_notes_only_when_there_are_some() {
-        let prompt = ask_prompt("> run\n", "", "why?");
+        let prompt = ask_prompt("> run\n", "", "why?", "Rust");
         assert!(prompt.starts_with(INSTRUCTION) && prompt.ends_with("Their question: why?\n"));
         assert!(!prompt.contains("NOTES.md"));
-        assert!(ask_prompt("", "- make a game", "next?").contains("NOTES.md):\n- make a game"));
+        assert!(ask_prompt("", "", "?", "Python").starts_with("You help a Python beginner"));
+        assert!(ask_prompt("", "- make a game", "next?", "Rust").contains("NOTES.md):\n- make a game"));
     }
 }

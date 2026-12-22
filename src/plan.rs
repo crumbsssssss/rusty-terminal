@@ -16,6 +16,8 @@ use crate::ui::{ACCENT, BLUE, TEXT};
 
 static READY: AtomicBool = AtomicBool::new(false);
 static PRO: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! { pub(crate) static TEST_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
 /// A plan to congratulate you on, once the check finds you got it (or moved up to it).
 static NEWS: Mutex<Option<String>> = Mutex::new(None);
 
@@ -38,7 +40,10 @@ pub(crate) fn name(plan: &str) -> String {
 
 /// Can the Claude features be shown? (Claude Code is installed and you have a paid plan.)
 pub(crate) fn ready() -> bool {
-    cfg!(test) || READY.load(Ordering::Relaxed) // tests and previews show everything
+    #[cfg(test)]
+    return TEST_READY.get(); // tests and previews show everything
+    #[cfg(not(test))]
+    READY.load(Ordering::Relaxed)
 }
 
 /// Claude Pro doesn't include the Fable models: they need Max or Ultra.

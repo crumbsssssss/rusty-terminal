@@ -2,7 +2,7 @@
 
 # Velora Terminal
 
-A Windows terminal made for learning Rust: friendly errors, 16 themes, and Claude to help when you're stuck.
+A Windows terminal made for learning Rust (and Python): friendly errors, 16 themes, and Claude or ChatGPT to help when you're stuck.
 
 ![Velora Terminal after a failed run, with "Ask Claude about this"](docs/screenshot.png)
 
@@ -13,6 +13,8 @@ The setup page installs Velora, makes a desktop shortcut and checks for Rust and
 
 - Windows may say "Windows protected your PC" because the file isn't signed: click **More info → Run anyway**.
 - You need [Rust](https://rustup.rs). The Claude features (`ask`, `why`, Ask Claude) need [Claude Code](https://claude.com/claude-code) with a Claude Pro or Max plan.
+- The ChatGPT features (`askcodex`, codex mode) need [Codex](https://openai.com/codex) signed in with ChatGPT. Without it they stay hidden.
+- Python mode needs [Python](https://www.python.org/downloads/).
 - Velora tells you when a new version is out. Type `update` to get it.
 - Uninstall it from **Settings → Apps → Installed apps**.
 
@@ -23,10 +25,27 @@ The setup page installs Velora, makes a desktop shortcut and checks for Rust and
 - Click everything: past commands, the `-->` line of an error opens the file in VS Code
 - 16 themes (`theme`), one with your own colours; the desktop and taskbar icon follow the theme
 - `logo PICTURE` puts your own picture as the logo
-- Shift+Tab (or a click on the mode) switches between rust mode and claude mode, where you just type to talk to Claude
+- Shift+Tab (or a click on the mode) goes through rust mode, python mode, claude mode and codex mode (only the ones you have). In claude and codex mode you just type to talk
 - Ctrl+R history search, a first-time guide (`guide`), `changelog` and `credits`
 
 Type `help` inside Velora for every command.
+
+## Python mode
+
+`new`, `run`, `check`, `test`, `add` and `remove` work for Python here. Every project gets its own `.venv`, so packages never mix with
+another project or with Rust. In rust mode those same words belong to cargo, and Velora tells you when you're in the wrong one.
+
+## Community
+
+Type `community` to see projects, plugins and extensions other people made, and `submit` to send in your own.
+
+- A **project** is a Rust or Python project, ready to `run`.
+- A **plugin** adds commands. `newplugin NAME` makes one: a folder with a `velora-plugin.json`.
+- An **extension** is a look: a file of colours, with no code.
+
+Submitting opens a GitHub issue. A scan checks the zip, and it is only listed after a person approved it. Velora then checks that it is that exact
+file and scans it again on your computer, with Windows Defender too, before you can use it. `scan ZIP` does this for any zip.
+**A scan can miss things, so only run code from people you trust.**
 
 ## Build it yourself
 

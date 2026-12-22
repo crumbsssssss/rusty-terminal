@@ -5,13 +5,17 @@
 // runner.rs (runs a program in the background so the screen stays live), ask.rs (asking Claude).
 
 mod ask;
+mod codex;
 mod commands;
+mod community;
 mod logo;
 mod mytheme;
 mod runner;
+mod scan;
 mod select;
 mod approve;
 mod plan;
+mod python;
 mod question;
 mod remote;
 mod setup;
@@ -28,9 +32,44 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::style::Color;
 
 use crate::ask::{Picker, TokenCount, load_settings, settings_path};
-use crate::commands::{COMMANDS, closest, parse};
+use crate::commands::{closest, parse};
 use crate::runner::{Problems, Running};
 use crate::ui::{ACCENT, ERROR};
+
+/// What you type is a command (for Rust or Python), or a question for Claude or Codex. Shift+Tab goes round.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Rust,
+    Python,
+    Claude,
+    Codex,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Rust => "rust",
+            Mode::Python => "python",
+            Mode::Claude => "claude",
+            Mode::Codex => "codex",
+        }
+    }
+
+    /// The mode Shift+Tab goes to: the next one you have.
+    fn next(self) -> Mode {
+        match self {
+            Mode::Rust => Mode::Python,
+            Mode::Python if plan::ready() => Mode::Claude,
+            Mode::Python | Mode::Claude if codex::ready() => Mode::Codex,
+            _ => Mode::Rust,
+        }
+    }
+
+    /// Claude and codex mode: every line is a question.
+    fn is_ai(self) -> bool {
+        matches!(self, Mode::Claude | Mode::Codex)
+    }
+}
 
 struct App {
     lines: Vec<(String, Color)>, // everything shown on screen, also the log Claude reads
@@ -64,7 +103,12 @@ struct App {
     picker: Option<Picker>, // the model/effort picker, while it is open
     question: Option<question::Question>, // Claude's question card, while it is open
     approval: Option<approve::Approval>, // Claude wants to change a file: the Yes/No card
-    claude_mode: bool,   // Shift+Tab: what you type goes straight to Claude
+    mode: Mode,
+    python: bool,        // the language you're in: Python, or Rust (stays the same in claude and codex mode)
+    ai: ask::Ai,         // who ask goes to in rust mode
+    asked: ask::Ai,      // who is answering now (or answered last)
+    gpt: String,         // the ChatGPT model you picked
+    turn: Option<codex::Turn>, // the question Codex is answering
     allow_changes: bool, // "Yes, and allow all changes" was picked for this answer
     input_wrap: (usize, usize), // the input's first shown row and letters per row (set while drawing)
     model: usize,           // which of ask::MODELS ask uses
@@ -72,7 +116,7 @@ struct App {
     tokens: TokenCount,     // tokens Claude wrote for the current question
     cost: Option<(u64, Option<f64>)>, // the last answer's tokens used and price in dollars (if known)
     spent: (u64, f64),            // tokens and dollars since Velora was opened (shown in the header)
-    limits: Option<(f64, f64)>,   // how full the 5-hour and weekly limits are (0.0 to 1.0)
+    limits: Option<String>,       // how full your limits are, like "5h 12% · week 40%"
     answer_open: bool,      // the last answer line is unfinished: more text goes on its end
     run_next: Option<String>, // a command a click asked for, run by the main loop
 }
@@ -85,6 +129,7 @@ impl App {
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
             .unwrap_or_else(|_| "rustc not found".to_string());
         let (model, effort) = load_settings(&settings_path());
+        let (ai, gpt) = ask::load_ai();
         let mut app = App {
             lines: Vec::new(),
             input: String::new(),
@@ -117,7 +162,12 @@ impl App {
             picker: None,
             question: None,
             approval: None,
-            claude_mode: false,
+            mode: Mode::Rust,
+            python: false,
+            ai,
+            asked: ai,
+            gpt,
+            turn: None,
             allow_changes: false,
             input_wrap: (0, 1),
             model,
@@ -159,14 +209,14 @@ impl App {
 
     /// The commands to suggest above the input (none while a program runs).
     fn suggestions(&self) -> Vec<&'static (&'static str, &'static str, &'static str)> {
-        if self.claude_mode || self.running.is_some() || self.picker.is_some() || self.question.is_some() || self.approval.is_some() {
+        if self.mode.is_ai() || self.running.is_some() || self.picker.is_some() || self.question.is_some() || self.approval.is_some() {
             Vec::new()
         } else if self.show_all && self.input.is_empty() {
-            COMMANDS.iter().filter(|(name, _, _)| commands::shown(name)).collect()
+            commands::list(self.python)
         } else {
-            let list = completions(&self.input);
+            let list = completions(&self.input, self.python);
             // Nothing starts with the typed word? Offer a close spelling ("did you mean").
-            match closest(self.input.trim()) {
+            match closest(self.input.trim(), self.python) {
                 Some(close) if list.is_empty() && !self.input.contains(' ') => vec![close],
                 _ => list,
             }
@@ -180,7 +230,13 @@ impl App {
         let exit_code = running.poll(&mut new_lines);
         for (line, color) in new_lines {
             // Claude's normal output (not its errors) is stream-json: ask.rs reads it.
-            if self.asking && color == Color::Reset {
+            if self.asking && self.asked == ask::Ai::Codex {
+                if color == Color::Reset {
+                    self.codex_stream(&line);
+                } else if let Some(turn) = &mut self.turn {
+                    turn.log = line; // its other lines are its own log
+                }
+            } else if self.asking && color == Color::Reset {
                 self.stream(&line);
             } else if self.problems.add(&line) {
                 self.say(&line, color);
@@ -200,8 +256,8 @@ impl App {
                         time += &format!(" · {}", ui::money(usd));
                     }
                 }
-                if let Some((five, week)) = self.limits.take() {
-                    time += &format!(" · 5h {:.0}% · week {:.0}%", five * 100.0, week * 100.0);
+                if let Some(limits) = self.limits.take() {
+                    time += &format!(" · {limits}");
                 }
             }
             if code == 0 {
@@ -212,13 +268,19 @@ impl App {
                 return;
             }
             self.say(&time, Color::DarkGray);
+            if let Some(turn) = self.turn.take()
+                && was_asking
+                && !turn.done
+            {
+                self.say(&format!("x Codex stopped without an answer. {}", turn.log), ERROR);
+            }
             if was_asking {
                 return; // Claude was stopped, or said what went wrong itself
             }
             // PowerShell didn't know the word: one short, friendly hint instead of its long error.
             if let Some(word) = problems.unknown {
                 self.say(&format!("x '{word}' isn't a command."), ERROR);
-                if let Some(command) = closest(&word) {
+                if let Some(command) = closest(&word, self.python) {
                     self.say(&format!("Did you mean {}?", command.0), ERROR);
                 }
                 return;
@@ -234,6 +296,9 @@ impl App {
             if let Some(release) = update::take_newer() {
                 self.say(&format!("  ↑ Velora v{} is out. Type update, or click here, to get it.", release.version), crate::ui::BLUE);
             }
+            if let Some(text) = codex::take_news() {
+                self.say(&text, ACCENT);
+            }
             if let Some((text, ok)) = remote::take_news() {
                 self.say(&text, if ok { ACCENT } else { ERROR });
             }
@@ -245,7 +310,7 @@ impl App {
                 self.come_back(terminal)?;
             }
             if let Some(line) = self.run_next.take()
-                && self.handle(parse(&line), terminal)?
+                && self.handle(self.read(&line), terminal)?
             {
                 return Ok(());
             }
@@ -385,6 +450,7 @@ impl App {
                 KeyCode::Char('c') if ctrl => {
                     if let Some(running) = &mut self.running {
                         running.stop();
+                        self.turn = None;
                         self.say("(stopped)", Color::LightRed);
                     }
                 }
@@ -393,18 +459,17 @@ impl App {
                     if let Some(running) = &mut self.running {
                         running.stop();
                     }
+                    self.turn = None;
                     self.say("(interrupted)", Color::LightRed);
                 }
                 KeyCode::Esc => self.set_input(String::new()),
-                // Shift+Tab switches between rust mode and claude mode.
-                KeyCode::BackTab if plan::ready() => {
-                    self.switch_mode();
-                }
+                // Shift+Tab: rust mode, claude mode, codex mode (the ones you have).
+                KeyCode::BackTab => self.switch_mode(),
                 KeyCode::PageUp => self.scroll += 10,
                 KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(10),
                 KeyCode::Up if !list.is_empty() => self.selected = self.selected.min(list.len() - 1).saturating_sub(1),
                 KeyCode::Down if !list.is_empty() => self.selected = (self.selected + 1).min(list.len() - 1),
-                KeyCode::Tab if self.input.is_empty() && self.running.is_none() && !self.claude_mode => self.show_all = true,
+                KeyCode::Tab if self.input.is_empty() && self.running.is_none() && !self.mode.is_ai() => self.show_all = true,
                 // Fill in the picked command, unless it is already typed in full (then Enter runs it).
                 KeyCode::Tab | KeyCode::Enter if picked.is_some_and(|(name, _, _)| fills(name)) => {
                     let (name, args, _) = picked.unwrap();
@@ -440,8 +505,8 @@ impl App {
                     self.history_pos = self.history.len();
                     self.say(&format!("> {line}"), Color::White);
                     self.started = Instant::now();
-                    // In claude mode every line is a question; in rust mode it's a command.
-                    let action = if self.claude_mode { commands::Action::Ask(line.trim().to_string()) } else { parse(&line) };
+                    // In claude and codex mode every line is a question; in rust and python mode it's a command.
+                    let action = if self.mode.is_ai() { commands::Action::Ask(None, line.trim().to_string()) } else { self.read(&line) };
                     if self.handle(action, terminal)? {
                         return Ok(());
                     }
@@ -489,10 +554,33 @@ fn edit(input: &mut String, cursor: &mut usize, key: KeyCode) -> bool {
 impl App {
     /// The mouse: the wheel scrolls the output; a click on the effort or the model at the
     /// bottom right opens its list.
-    /// Rust mode <-> claude mode, with Shift+Tab or a click on the mode's name.
+    /// To the next mode, with Shift+Tab or a click on the mode's name.
     fn switch_mode(&mut self) {
-        self.claude_mode = !self.claude_mode;
+        self.set_mode(self.mode.next());
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
         self.show_all = false;
+        if !mode.is_ai() {
+            self.python = mode == Mode::Python;
+        }
+        if mode == Mode::Python && python::program().is_none() {
+            self.say(python::MISSING, ERROR);
+        }
+    }
+
+    /// Reads a typed command in the language you're in.
+    fn read(&self, line: &str) -> commands::Action {
+        let folder = std::env::current_dir().unwrap_or_default();
+        if self.python {
+            return python::parse(line, &folder);
+        }
+        let word = line.trim().split(' ').next().unwrap_or("").trim_start_matches('/');
+        match python::not_rust(word, &folder) {
+            Some(why) => commands::Action::Say(why.into()),
+            None => parse(line),
+        }
     }
 
     /// Draws the logo picture in the header's empty corner, when it is new or was wiped.
@@ -614,7 +702,7 @@ impl App {
                     }
                     Click::AskAbout(error) => {
                         self.say("> ask about this error", Color::White);
-                        self.ask_claude(&format!("{ABOUT_ERROR}\n\n{error}"));
+                        self.ask(&format!("{ABOUT_ERROR}\n\n{error}"));
                     }
                     // VS Code's `code --goto file:line:column` opens the file at that spot.
                     Click::File(place) => self.open_place(&place),
@@ -737,12 +825,12 @@ fn edit_selected(input: &mut String, cursor: &mut usize, key: KeyCode) -> bool {
 
 /// The commands that the typed text could become, matching all of it ("cargo b" → cargo build, cargo bench).
 /// A typed "/" in front is ignored.
-fn completions(input: &str) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+fn completions(input: &str, python: bool) -> Vec<&'static (&'static str, &'static str, &'static str)> {
     let typed = input.trim_start().trim_start_matches('/');
     if typed.is_empty() {
         return Vec::new();
     }
-    COMMANDS.iter().filter(|(name, _, _)| name.starts_with(typed) && commands::shown(name)).collect()
+    commands::list(python).into_iter().filter(|(name, _, _)| name.starts_with(typed)).collect()
 }
 
 /// Stops Windows itself from closing Velora on Ctrl+C, which it does when a program running in
@@ -767,6 +855,13 @@ fn main() -> io::Result<()> {
     unsafe { std::env::remove_var("NO_COLOR") };
     if std::env::args().any(|arg| arg == "--rust-hook") {
         return commands::rust_hook();
+    }
+    // velora --scan FILE KIND: the community check on GitHub runs this.
+    if let [_, scan, file, kind] = &std::env::args().collect::<Vec<_>>()[..]
+        && scan == "--scan"
+    {
+        scan::scan_for_github(file, kind);
+        return Ok(());
     }
     if std::env::args().any(|arg| arg == "--statusline") {
         return commands::status_line();
@@ -796,6 +891,7 @@ fn main() -> io::Result<()> {
     }
     app.fit_logo();
     update::check_in_background(); // is there a newer Velora? (says so when the answer comes)
+    codex::check_in_background(); // Codex, signed in? (shows the ChatGPT features)
     plan::check_in_background(); // Claude Code and a Pro, Max or Ultra plan? (shows the Claude features)
     taskbar::apply(&logo::icon_path(&app.theme)); // own taskbar button
     ignore_ctrl_c();
@@ -872,7 +968,7 @@ mod tests {
 
     #[test]
     fn completes_the_typed_text() {
-        let names = |input| completions(input).iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
+        let names = |input| completions(input, false).iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
         assert_eq!(names("cla"), ["claude", "claudemode"]);
         assert_eq!(names("/cla"), ["claude", "claudemode"]); // a "/" is ignored
         assert_eq!(names("re"), ["remote", "release", "remove"]);

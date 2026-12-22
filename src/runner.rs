@@ -5,10 +5,11 @@
 // line by line and send each line over a channel. The main loop picks the lines
 // up from the channel between key presses.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use ratatui::style::Color;
 
@@ -16,16 +17,29 @@ use ratatui::style::Color;
 pub(crate) struct Running {
     child: Child,
     stdin: Option<ChildStdin>,
-    lines: Receiver<(String, Color)>,
+    pieces: Receiver<Piece>,
+    open: [Vec<u8>; 2],     // the unfinished line of the output, and of the errors
+    asked: [bool; 2],       // that unfinished line was shown already, because the program waits for an answer
+    last: Instant,          // when the last piece came
+    prompts: bool,          // show unfinished lines (not for Claude and Codex, whose lines are JSON)
+}
+
+/// A bit of output: a line, or the part of it that has come so far.
+struct Piece {
+    bytes: Vec<u8>,
+    ended: bool, // the line is finished
+    stderr: bool,
 }
 
 /// Starts `cmd` in PowerShell without waiting for it to finish.
-// shortcut: pipes, not a pseudo-terminal, so programs don't see a real terminal (no colours,
-// and a prompt without a newline shows only after you answer); use portable-pty if that matters.
+// shortcut: pipes, not a pseudo-terminal, so programs don't see a real terminal (no colours);
+// use portable-pty if that matters.
 pub(crate) fn start(cmd: &str) -> io::Result<Running> {
     let mut powershell = Command::new("powershell");
     powershell.args(["-NoProfile", "-Command", cmd]);
-    spawn(powershell)
+    let mut running = spawn(powershell)?;
+    running.prompts = true;
+    Ok(running)
 }
 
 /// Starts any program (already given its arguments) the same way: piped, in the background.
@@ -35,22 +49,23 @@ pub(crate) fn spawn(mut command: Command) -> io::Result<Running> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let (sender, lines) = mpsc::channel();
+    let (sender, pieces) = mpsc::channel();
     read_lines(child.stdout.take().expect("stdout is piped"), false, sender.clone());
     read_lines(child.stderr.take().expect("stderr is piped"), true, sender);
-    Ok(Running { stdin: child.stdin.take(), child, lines })
+    Ok(Running { stdin: child.stdin.take(), child, pieces, open: Default::default(), asked: [false; 2], last: Instant::now(), prompts: false })
 }
 
-/// Starts a thread that sends every line from `pipe` to the channel.
-fn read_lines(pipe: impl Read + Send + 'static, is_stderr: bool, sender: Sender<(String, Color)>) {
+/// Starts a thread that sends everything from `pipe` to the channel, in lines and parts of lines.
+fn read_lines(mut pipe: impl Read + Send + 'static, stderr: bool, sender: Sender<Piece>) {
     thread::spawn(move || {
-        // Split on raw bytes: a program may print text that isn't valid UTF-8.
-        for bytes in BufReader::new(pipe).split(b'\n') {
-            let Ok(bytes) = bytes else { break };
-            let line = String::from_utf8_lossy(&bytes).trim_end_matches('\r').to_string();
-            let color = if is_stderr { stderr_color(&line) } else { Color::Reset };
-            if sender.send((line, color)).is_err() {
-                break; // nobody is listening any more
+        let mut buffer = [0; 8192];
+        while let Ok(size @ 1..) = pipe.read(&mut buffer) {
+            for part in buffer[..size].split_inclusive(|byte| *byte == b'\n') {
+                let ended = part.ends_with(b"\n");
+                let bytes = part.strip_suffix(b"\n").unwrap_or(part).to_vec();
+                if sender.send(Piece { bytes, ended, stderr }).is_err() {
+                    return; // nobody is listening any more
+                }
             }
         }
         // The sender is dropped here; when both threads are done the channel says "disconnected".
@@ -60,7 +75,8 @@ fn read_lines(pipe: impl Read + Send + 'static, is_stderr: bool, sender: Sender<
 /// cargo writes progress ("Compiling...") to stderr, so only colour real problems.
 fn stderr_color(line: &str) -> Color {
     let line = line.trim_start();
-    if line.starts_with("error") || line.starts_with("warning") {
+    let python = line.starts_with("Traceback (most recent") || crate::python::error_name(line).is_some();
+    if line.starts_with("error") || line.starts_with("warning") || python {
         Color::LightRed
     } else {
         Color::DarkGray
@@ -72,13 +88,44 @@ impl Running {
     /// has ended and all of its output was read.
     pub(crate) fn poll(&mut self, out: &mut Vec<(String, Color)>) -> Option<i32> {
         loop {
-            match self.lines.try_recv() {
-                Ok(line) => out.push(line),
-                Err(TryRecvError::Empty) => return None,
+            match self.pieces.try_recv() {
+                Ok(piece) => {
+                    let i = piece.stderr as usize;
+                    self.last = Instant::now();
+                    self.open[i].extend(piece.bytes);
+                    // (An empty rest of a line that was shown already isn't a line of its own.)
+                    if piece.ended && !(std::mem::take(&mut self.asked[i]) && self.open[i].is_empty()) {
+                        out.push(self.take_line(i));
+                    }
+                }
+                // "Your name? " without a new line: the program waits for you, so show it now.
+                Err(TryRecvError::Empty) => {
+                    if self.prompts && self.last.elapsed() > Duration::from_millis(200) {
+                        self.show_open(out);
+                    }
+                    return None;
+                }
                 // Both reader threads ended, so the program closed its output: it is done.
                 Err(TryRecvError::Disconnected) => {
+                    self.show_open(out);
                     return Some(self.child.wait().map_or(-1, |status| status.code().unwrap_or(-1)));
                 }
+            }
+        }
+    }
+
+    fn take_line(&mut self, i: usize) -> (String, Color) {
+        // Bytes until here: a program may print text that isn't valid UTF-8.
+        let line = String::from_utf8_lossy(&std::mem::take(&mut self.open[i])).trim_end_matches('\r').to_string();
+        let color = if i == 1 { stderr_color(&line) } else { Color::Reset };
+        (line, color)
+    }
+
+    fn show_open(&mut self, out: &mut Vec<(String, Color)>) {
+        for i in 0..2 {
+            if !self.open[i].is_empty() {
+                out.push(self.take_line(i));
+                self.asked[i] = true;
             }
         }
     }
@@ -127,6 +174,7 @@ pub(crate) struct Problems {
     code: String,  // the first error's code, e.g. E0382
     place: String, // the first error's file:line:column
     pub(crate) unknown: Option<String>, // a word PowerShell said "is not recognized", e.g. cargos
+    python: String, // the last file and line a Python error named
     hiding: bool, // inside PowerShell's long "not recognized" error, which is hidden
 }
 
@@ -154,7 +202,17 @@ impl Problems {
         if line.starts_with("error: could not compile") || line.starts_with("error: aborting") || line.contains(" generated ") {
             return true;
         }
-        if line.starts_with("error") {
+        // Python: `File "main.py", line 4` lines, and then the error itself, like "ValueError: bad number".
+        if let Some((_, place)) = crate::python::place_in(line) {
+            // Your own files without the long way to them: main.py:4.
+            let here = std::env::current_dir().map(|dir| format!("{}\\", dir.display())).unwrap_or_default();
+            self.python = place.replacen(&here, "", 1);
+        } else if !self.python.is_empty() && let Some(name) = crate::python::error_name(line) {
+            self.errors += 1;
+            if self.errors == 1 {
+                (self.code, self.place) = (name.to_string(), std::mem::take(&mut self.python));
+            }
+        } else if line.starts_with("error") {
             self.errors += 1;
             if self.errors == 1 {
                 self.code = line.strip_prefix("error[").and_then(|rest| rest.split(']').next()).unwrap_or("").to_string();
@@ -180,8 +238,10 @@ impl Problems {
         if !self.place.is_empty() {
             lines.push(format!("  First error {}at {}", if self.code.is_empty() { String::new() } else { format!("{} ", self.code) }, self.place));
         }
-        if !self.code.is_empty() {
+        if self.code.starts_with(|c: char| c == 'E') && self.code.ends_with(|c: char| c.is_ascii_digit()) {
             lines.push(format!("  explain {} · click the --> line to open the file", self.code));
+        } else if !self.code.is_empty() {
+            lines.push("  click the File line to open the file".into());
         }
         lines
     }
@@ -190,7 +250,6 @@ impl Problems {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn counts_problems_and_finds_the_first_error() {
@@ -210,6 +269,28 @@ mod tests {
         );
         assert_eq!(Problems::default().summary(1)[0], "x Failed (exit code 1)");
         assert_eq!(problems.unknown, None);
+    }
+
+    #[test]
+    fn finds_the_line_of_a_python_error() {
+        let mut problems = Problems::default();
+        for line in ["Traceback (most recent call last):", "  File \"main.py\", line 4, in <module>", "    int(\"x\")", "ValueError: invalid literal"] {
+            problems.add(line);
+        }
+        assert_eq!(problems.summary(1), ["x 1 error, 0 warnings", "  First error ValueError at main.py:4", "  click the File line to open the file"]);
+    }
+
+    #[test]
+    fn shows_a_question_before_you_answer_it() {
+        let mut running = start("[Console]::Write('Your name? '); $name = [Console]::In.ReadLine(); \"hi $name\"").unwrap();
+        let (mut out, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(20));
+        while out.is_empty() && Instant::now() < deadline {
+            running.poll(&mut out);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(out[0].0, "Your name? ");
+        running.send_line("Ferris");
+        assert_eq!(finish(&mut running).0, ["hi Ferris"]);
     }
 
     #[test]

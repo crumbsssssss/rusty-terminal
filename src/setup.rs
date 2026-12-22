@@ -171,7 +171,7 @@ fn found() -> Vec<(bool, &'static str, String)> {
     let packages = std::fs::read_dir(local_app_data().join("Packages")).into_iter().flatten().flatten();
     let desktop_app = local_app_data().join(r"AnthropicClaude\claude.exe").exists()
         || packages.into_iter().any(|entry| entry.file_name().to_string_lossy().to_lowercase().contains("claude"));
-    vec![
+    let mut found = vec![
         match rust {
             Some(out) => (true, "Rust", String::from_utf8_lossy(&out.stdout).trim().to_string()),
             None => (false, "Rust", "not found: install it from rustup.rs, then run setup again".into()),
@@ -182,7 +182,11 @@ fn found() -> Vec<(bool, &'static str, String)> {
             (false, "Claude Code", "not found: with Claude Pro, install it and Velora can help you with Rust".into())
         },
         if desktop_app { (true, "Claude app", "the Claude desktop app is installed".into()) } else { (false, "Claude app", "not installed (optional)".into()) },
-    ]
+    ];
+    if crate::codex::program().is_some() {
+        found.push((true, "Codex", "sign in to it and you get codex mode and the ChatGPT models".into()));
+    }
+    found
 }
 
 fn check(ok: bool, name: &str, detail: &str) -> Line<'static> {

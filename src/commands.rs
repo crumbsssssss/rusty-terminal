@@ -673,7 +673,7 @@ pub(crate) fn log(line: &str) {
 /// What changed in each version, newest first (shown by `changelog`).
 pub(crate) const CHANGELOG: [(&str, &[&str]); 54] = [
     ("2.6.0", &[
-        "The row you're on is bold and bright in every list: orange for Claude, blue for Codex",
+        "The row you're on is bold with a blue outline, in every list",
         "When Claude and Codex both work, each one has its own thinking animation in its own colour",
         "Helper agents of Claude and Codex can talk to each other while they work. You see it as Claude · name → name",
     ]),

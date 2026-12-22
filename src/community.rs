@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use crate::App;
 use crate::commands::{data_dir, desktop, home, zip_folder};
 use crate::scan::{Level, Unpacked, sha256, unpack};
-use crate::ui::{ACCENT, BLUE, DIM, ERROR, TEXT};
+use crate::ui::{ACCENT, BLUE, DIM, ERROR, OUTLINE, TEXT, outline};
 
 const REPO: &str = "https://github.com/crumbsssssss/velora-terminal";
 const LIST: &str = "https://raw.githubusercontent.com/crumbsssssss/velora-terminal/main/community/list.json";
@@ -560,14 +560,14 @@ impl Page {
             }
             View::List => {
                 let entries = self.shown();
-                let fits = (room / 3).max(1) as usize; // each one takes two lines and a gap
+                let fits = (room.saturating_sub(OUTLINE as u16) / 3).max(1) as usize; // each one takes two lines and a gap
                 let first = (self.selected + 1).saturating_sub(fits);
                 let mut lines = Vec::new();
                 for (i, entry) in entries.iter().enumerate().skip(first).take(fits) {
-                    let on = i == self.selected;
-                    clicks.push((Rect { x: 0, y: 5 + lines.len() as u16, width: area.width, height: 2 }, ROW + i));
+                    let (on, start) = (i == self.selected, lines.len());
+                    clicks.push((Rect { x: 0, y: 5 + start as u16, width: area.width, height: if on { 2 + OUTLINE as u16 } else { 2 } }, ROW + i));
                     lines.push(Line::from(vec![
-                        Span::from(if on { "› " } else { "  " }).fg(BLUE).bold(),
+                        Span::from(if on { " › " } else { "   " }).fg(BLUE).bold(),
                         Span::from(entry.title.clone()).fg(if on { BLUE } else { TEXT }).bold(),
                         Span::from(format!("  by {}", entry.author)).fg(DIM),
                         Span::from(if entry.language.is_empty() { String::new() } else { format!("  · {}", entry.language) }).fg(BLUE),
@@ -575,7 +575,10 @@ impl Page {
                     ]));
                     let width = area.width.saturating_sub(8) as usize;
                     let more = if entry.description.chars().count() > width { "…" } else { "" };
-                    lines.push(Line::from(format!("  {}{more}", entry.description.chars().take(width).collect::<String>())).fg(DIM));
+                    lines.push(Line::from(format!("   {}{more}", entry.description.chars().take(width).collect::<String>())).fg(DIM));
+                    if on {
+                        outline(&mut lines, start, area.width.saturating_sub(4) as usize);
+                    }
                     lines.push(Line::from(""));
                 }
                 if self.busy.is_empty() && entries.is_empty() {

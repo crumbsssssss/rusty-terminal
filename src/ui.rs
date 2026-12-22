@@ -257,6 +257,18 @@ fn push_wrapped(rows: &mut Vec<Line<'static>>, text: &str, width: usize, first: 
     }
 }
 
+// push_wrapped, with the links, files and folders in the line underlined.
+#[allow(clippy::too_many_arguments)]
+fn push_places(rows: &mut Vec<Line<'static>>, text: &str, width: usize, first: Span<'static>, indent: &'static str, style: Style, head: (usize, Style), places: &[(String, Click)]) {
+    if places.is_empty() {
+        return push_wrapped(rows, text, width, first, indent, style, head);
+    }
+    let (start, rest): (String, String) = (text.chars().take(head.0).collect(), text.chars().skip(head.0).collect());
+    let mut spans = vec![Span::styled(start, style.patch(head.1)), Span::styled(rest, style)];
+    places.iter().for_each(|(place, _)| spans = underline(std::mem::take(&mut spans), place));
+    push_spans(rows, spans, width, first, indent);
+}
+
 // Like push_wrapped, for a line made of pieces with different styles (Claude's answer).
 fn push_spans(rows: &mut Vec<Line<'static>>, spans: Vec<Span<'static>>, width: usize, first: Span<'static>, indent: &'static str) {
     let room = width.saturating_sub(indent.chars().count()).max(1);
@@ -351,14 +363,15 @@ fn output_style(text: &str, color: Color) -> (Style, (usize, Style)) {
 /// Something on screen that does something when clicked (see App::mouse in main.rs).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Click {
-    ListRow(usize),   // a command in the suggestion list: fill it in
+    ListRow(usize),   // a command in the suggestion list: run it, or fill it in when it needs more
     PickerRow(usize), // a choice in the model/effort list: pick it
     QuestionPage(usize), // another page of that card
     QuestionRow(usize), // a choice on Claude's question card: send it to Claude
     ApprovalRow(usize), // Yes / Yes to all / No on Claude's change card
     Link(String), // a web link: open it in the browser
     Input,            // the input line: move the cursor there
-    Command(String),  // a command you ran earlier: type it again
+    Run(String),      // a command: run it
+    Command(String),  // a command that needs something from you: only type it
     File(String),     // a place in an error, like "src/main.rs:4:20": open it in VS Code
     AskAbout(String), // the "ask Claude" line under an error: Claude explains that error
     Mode,             // rust mode / claude mode: switch to the other one
@@ -402,31 +415,58 @@ pub(crate) fn link_in(text: &str) -> Option<String> {
     Some(link.to_string())
 }
 
-/// What a click on this line does: open its link, or its file or folder. And the text to underline.
-fn click_in(text: &str) -> Option<(String, Click)> {
+/// The links, files and folders in a line: what to underline, and what a click on it opens.
+fn places_in(text: &str) -> Vec<(String, Click)> {
+    let file = |place: &str| (place.to_string(), Click::File(place.to_string()));
     if let Some((path, place)) = crate::python::place_in(text) {
-        return Some((path, Click::File(place)));
+        return vec![(path, Click::File(place))];
     }
-    match link_in(text) {
-        Some(link) => Some((link.clone(), Click::Link(link))),
-        None => file_in(text).map(|place| (place.clone(), Click::File(place))),
+    if let Some(place) = error_place(text) {
+        return vec![file(&place)];
     }
+    let full = |path: &str| path.get(1..3).is_some_and(|rest| rest == ":\\" || rest == ":/") && path.as_bytes()[0].is_ascii_alphabetic();
+    // A line that is just a path, which can have spaces (open_place finds out where it ends).
+    let line = text.trim();
+    let line = line.strip_prefix("Directory: ").unwrap_or(line);
+    if full(line) && !line[2..].contains(':') {
+        return vec![file(line)];
+    }
+    let (mut found, mut rest) = (Vec::new(), text);
+    while let Some(start) = rest.find(|c: char| !c.is_whitespace()) {
+        rest = &rest[start..];
+        let mut end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let word = &rest[..end];
+        let inside = word.trim_start_matches(|c: char| "`'\"([<*".contains(c));
+        let skipped = word.len() - inside.len();
+        // Between ( ) or quotes a path can have spaces too: hello v0.1.0 (C:\\Users\\Some One\\hello)
+        let close = rest[..skipped].chars().last().map(|open| if open == '(' { ')' } else { open });
+        if full(inside) && let Some(length) = close.and_then(|close| rest[skipped..].find(close)) {
+            found.push(file(&rest[skipped..skipped + length]));
+            end = skipped + length;
+        } else if let Some(link) = link_in(word) {
+            found.push((link.clone(), Click::Link(link)));
+        } else {
+            let name = inside.trim_matches(|c: char| "`'\"()[]<>,;!?*".contains(c)).trim_end_matches(['.', ':']);
+            if looks_like_path(name) {
+                found.push(file(name));
+            }
+        }
+        rest = &rest[end..];
+    }
+    found
 }
 
-/// The first file or folder named in a line: `src/main.rs`, main.rs:4, C:\\Users\\you\\hello…
-pub(crate) fn file_in(text: &str) -> Option<String> {
-    if let Some(place) = error_place(text) {
-        return Some(place);
-    }
-    text.split_whitespace()
-        .map(|word| word.trim_matches(|c: char| "`'\"()[]<>,;!?*".contains(c)).trim_end_matches(['.', ':']))
-        .find(|word| looks_like_path(word))
-        .map(str::to_string)
+/// In the list ls shows, every line is a file or folder. `folder` is the listed one, `column` where the names start.
+fn listed_name<'a>(text: &'a str, (folder, column): &(String, usize)) -> Option<(&'a str, Click)> {
+    let mode = text.split(' ').next().filter(|mode| mode.len() >= 5 && mode.chars().all(|c| "darhsl-".contains(c)))?;
+    let name = text.get(*column..).filter(|name| !mode.is_empty() && !name.trim().is_empty())?;
+    Some((name, Click::File(format!("{}\\{}", folder.trim_end_matches('\\'), name.trim()))))
 }
 
 fn looks_like_path(word: &str) -> bool {
-    if word.contains("://") || word.len() < 3 {
-        return false; // a web link, or too short
+    // A web link, too short, or on another computer (that would send it your Windows login).
+    if word.contains("://") || word.len() < 3 || word.starts_with("\\\\") || word.starts_with("//") {
+        return false;
     }
     let path = word.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':'); // main.rs:4:20 -> main.rs
     let name = path.rsplit(['\\', '/']).next().unwrap_or("");
@@ -439,12 +479,13 @@ fn looks_like_path(word: &str) -> bool {
                 && ending.chars().all(|c| c.is_ascii_alphanumeric())
                 && !ending.chars().all(|c| c.is_ascii_digit()) =>
         {
-            has_folder || ["rs", "toml", "md", "txt", "json", "lock", "html", "css", "js", "py"].contains(&ending)
+            has_folder || ["rs", "toml", "md", "txt", "json", "lock", "html", "css", "js", "py", "csv", "log", "yml", "yaml", "ini", "bat", "ps1", "svg", "png", "jpg", "zip", "exe"].contains(&ending)
         }
         // A folder: only full ones, like C:\\Users\\you\\hello or ~\\rust-practice.
         _ => {
             let b = path.as_bytes();
             (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')) || path.starts_with("~\\") || path.starts_with("~/")
+                || (path.ends_with(['\\', '/']) && b[0].is_ascii_alphanumeric()) // src/
         }
     }
 }
@@ -519,12 +560,16 @@ impl App {
                 Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM),
             ]),
             Line::from(format!("{} · {} mode{spent}", self.language_version(), self.mode.name())).fg(DIM),
-            Line::from(cwd).fg(DIM),
+            Line::from(cwd.clone()).fg(DIM),
         ];
         // The logo picture goes in the empty corner on the left (main.rs draws it after the frame).
         self.logo_at = (header_height > 0).then_some((header.x, header.y));
         let text = Rect { x: header.x + self.logo_columns, width: header.width.saturating_sub(self.logo_columns), ..header };
         frame.render_widget(Paragraph::new(head), text);
+        if header_height > 0 {
+            let folder = Rect { y: text.y + 2, width: Span::from(cwd.as_str()).width() as u16, height: 1, ..text };
+            self.clickable.push((folder.intersection(text), Click::File(cwd))); // click: see it in File Explorer
+        }
         if any_ai() && header_height > 0 {
             let name = Rect { x: text.x + self.language_version().chars().count() as u16 + 3, y: text.y + 1, width: 11, height: 1 };
             self.clickable.push((name.intersection(text), Click::Mode)); // the mode's name up here too
@@ -535,8 +580,11 @@ impl App {
         let mut rows: Vec<Line<'static>> = Vec::new();
         let mut first_output = false; // the next output line is the first one after a command
         let mut in_code = false; // inside a ``` code block of Claude's answer
-        let mut click_rows = Vec::new(); // (row, what a click does): commands you ran, places in errors
+        let mut click_rows = Vec::new(); // (row, what a click does): commands you ran
         let mut problem = Vec::new(); // the error lines of the block being drawn
+        let commands = crate::commands::clickable(self.python);
+        let mut listing: Option<(String, usize)> = None; // the folder ls is showing, and the column of its names
+        let mut words = Vec::new(); // (its rows, text, click): commands, links and files in a line
         for (text, color) in &self.lines {
             if is_problem(text, *color) {
                 problem.push(text.clone());
@@ -553,7 +601,9 @@ impl App {
                 if !rows.is_empty() {
                     rows.push(Line::from("")); // a gap between one command and the next
                 }
-                click_rows.push((rows.len(), Click::Command(command.to_string())));
+                // A command runs again. Old questions, Python code and PowerShell lines are only typed again.
+                let again = (*color != Color::Gray).then(|| crate::commands::click_on(command, &commands, true)).flatten();
+                click_rows.push((rows.len(), again.unwrap_or(Click::Command(command.to_string()))));
                 let style = Style::new().fg(Color::White).bg(COMMAND_BG).bold();
                 // Pasted code has more lines. The first ones are enough to know which code it was.
                 let count = command.split('\n').count();
@@ -566,6 +616,7 @@ impl App {
                 }
                 first_output = true;
                 in_code = false;
+                listing = None;
             } else if *color == ANSWER {
                 // Claude's answer, like Claude Code: "● " before the first line, the rest indented.
                 if text.trim_start().starts_with("```") {
@@ -573,32 +624,51 @@ impl App {
                     continue;
                 }
                 let mut spans = if in_code { vec![Span::styled(format!("  {text}"), Style::new().fg(CODE))] } else { markdown(text) };
-                // A link, file or folder Claude names can be clicked to open it.
-                if let Some((shown, click)) = click_in(text) {
-                    click_rows.push((rows.len(), click));
-                    spans = underline(spans, &shown);
-                }
+                // A link, file, folder or command it names can be clicked.
+                let mut found = places_in(text);
+                found.extend(crate::commands::clicks_in_answer(text, in_code, &commands));
+                found.iter().for_each(|(command, _)| spans = underline(std::mem::take(&mut spans), command));
                 let lead = if first_output { Span::from("● ").fg(TEXT) } else { Span::from("  ") };
+                let start = rows.len();
                 push_spans(&mut rows, spans, width, lead, "  ");
+                words.extend(found.into_iter().map(|(command, click)| (start..rows.len(), command, click)));
                 first_output = false;
             } else if text.starts_with("* ") {
                 push_wrapped(&mut rows, text, width, Span::from(""), "", Style::new().fg(DIM), (0, Style::new()));
             } else if *color == ERROR {
                 // Errors (unknown command, failed build): a red bar and red text.
-                push_wrapped(&mut rows, text, width, Span::from("▎ ").fg(ERROR), "  ", Style::new().fg(ERROR), (0, Style::new()));
+                let start = rows.len();
+                let found = places_in(text);
+                push_places(&mut rows, text, width, Span::from("▎ ").fg(ERROR), "  ", Style::new().fg(ERROR), (0, Style::new()), &found);
+                words.extend(found.into_iter().map(|(place, click)| (start..rows.len(), place, click)));
             } else if *color == ACCENT {
                 // Notices from Velora itself (welcome, mode changes) get Claude's salmon bar.
-                if let Some((_, click)) = click_in(text) {
-                    click_rows.push((rows.len(), click)); // e.g. the link to Claude's plans
-                }
-                push_wrapped(&mut rows, text, width, Span::from("▎ ").fg(ACCENT), "  ", Style::new().fg(TEXT), (0, Style::new()));
+                let start = rows.len();
+                let found = places_in(text); // e.g. the link to Claude's plans
+                push_places(&mut rows, text, width, Span::from("▎ ").fg(ACCENT), "  ", Style::new().fg(TEXT), (0, Style::new()), &found);
+                words.extend(found.into_iter().map(|(place, click)| (start..rows.len(), place, click)));
             } else {
                 let lead = if first_output { "  └ " } else { "    " };
-                if let Some((_, click)) = click_in(text) {
-                    click_rows.push((rows.len(), click));
-                }
                 let (style, head) = output_style(text, *color);
-                push_wrapped(&mut rows, text, width, Span::from(lead).fg(DIM), "    ", style, head);
+                let start = rows.len();
+                // What ls shows: "Directory: C:\\x", then a line with "Mode … Name", then the files.
+                if let Some(folder) = text.trim().strip_prefix("Directory: ") {
+                    listing = Some((folder.to_string(), usize::MAX));
+                } else if let Some((_, column)) = listing.as_mut().filter(|_| text.starts_with("Mode ") && text.trim_end().ends_with(" Name")) {
+                    *column = text.trim_end().len() - 4;
+                }
+                if let Some((name, click)) = listing.as_ref().and_then(|listing| listed_name(text, listing)) {
+                    let spans = vec![Span::styled(text[..text.len() - name.len()].to_string(), style), Span::from(name.trim_end().to_string()).fg(BLUE).underlined()];
+                    push_spans(&mut rows, spans, width, Span::from(lead).fg(DIM), "    ");
+                    words.push((start..rows.len(), format!(" {}", name.trim_end()), click)); // (the space: not a letter of the mode)
+                } else {
+                    let found = places_in(text);
+                    push_places(&mut rows, text, width, Span::from(lead).fg(DIM), "    ", style, head, &found);
+                    words.extend(found.into_iter().map(|(place, click)| (start..rows.len(), place, click)));
+                }
+                if *color == BLUE && text.starts_with("  ") && crate::commands::is_help(text) {
+                    words.extend(crate::commands::clicks_in_help(text, &commands).into_iter().map(|(command, click)| (start..rows.len(), command, click)));
+                }
                 first_output = false;
             }
         }
@@ -635,13 +705,30 @@ impl App {
         let max_top = rows.len().saturating_sub(visible);
         self.scroll = self.scroll.min(max_top);
         let top = max_top - self.scroll; // safe: scroll <= max_top
+        // Where those are now.
+        for (lines, command, click) in words {
+            // Cut over two rows? Then all of its line can be clicked.
+            if !lines.clone().any(|row| rows[row].to_string().contains(&command)) {
+                click_rows.extend(lines.map(|row| (row, click.clone())));
+                continue;
+            }
+            for row in lines.filter(|row| (top..top + visible).contains(row)) {
+                let line = rows[row].to_string();
+                if let Some(at) = line.find(&command) {
+                    let (x, wide) = (Span::from(&line[..at]).width() as u16, Span::from(command.as_str()).width() as u16);
+                    let area = Rect { x: output.x + x, y: output.y + (row - top) as u16, width: wide, height: 1 };
+                    self.clickable.push((area.intersection(output), click));
+                    break;
+                }
+            }
+        }
         let body = if rows.is_empty() {
             Paragraph::new(Line::from("Nothing here yet. Try help or run").fg(DIM).italic())
         } else {
             Paragraph::new(rows).scroll((top.min(u16::MAX as usize) as u16, 0))
         };
         frame.render_widget(body, output);
-        // Commands you ran (click: type it again) and error places (click: open the file) on screen.
+        // Whole rows: commands you ran, and "Ask AI about this".
         for (row, click) in click_rows {
             if (top..top + visible).contains(&row) {
                 let y = output.y + (row - top) as u16;
@@ -880,7 +967,7 @@ impl App {
             let input = if self.running.is_some() { "type to send input · " } else { "" };
             spans.push(Span::from(format!(" ({input}Esc {} to stop)", if self.esc_once() { "again" } else { "twice" })).fg(DIM));
         } else if !list.is_empty() {
-            spans.push(Span::from("  · ↑/↓ pick · Tab/Enter fill in · Esc close").fg(DIM));
+            spans.push(Span::from("  · ↑/↓ pick · Enter fill in · click to run · Esc close").fg(DIM));
         } else if self.mode.is_ai() {
             spans.push(Span::from(format!("  · just type to talk to {} · Shift+Tab {} mode", self.ai().name(), self.mode.next().name())).fg(DIM));
         } else {
@@ -986,17 +1073,27 @@ mod tests {
 
     #[test]
     fn finds_places_in_errors() {
+        let first_file = |text: &str| places_in(text).into_iter().find_map(|(_, click)| if let Click::File(place) = click { Some(place) } else { None });
         assert_eq!(error_place("  --> src/main.rs:4:20"), Some("src/main.rs:4:20".into()));
         assert_eq!(error_place("error[E0382]: borrow of moved value"), None);
-        assert_eq!(file_in("Open `src/main.rs` and look at line 4."), Some("src/main.rs".into()));
-        assert_eq!(file_in("It's in C:\\Users\\you\\rust-practice\\hello."), Some("C:\\Users\\you\\rust-practice\\hello".into()));
-        assert_eq!(file_in("See main.rs:4:20 for it"), Some("main.rs:4:20".into()));
-        assert_eq!(file_in("Change Cargo.toml, e.g. add rand"), Some("Cargo.toml".into()));
+        assert_eq!(first_file("Open `src/main.rs` and look at line 4."), Some("src/main.rs".into()));
+        assert_eq!(first_file("It's in C:\\Users\\you\\rust-practice\\hello."), Some("C:\\Users\\you\\rust-practice\\hello".into()));
+        assert_eq!(first_file("See main.rs:4:20 for it"), Some("main.rs:4:20".into()));
+        assert_eq!(first_file("Change Cargo.toml, e.g. add rand"), Some("Cargo.toml".into()));
         assert_eq!(link_in("Read https://doc.rust-lang.org/book."), Some("https://doc.rust-lang.org/book".into()));
         assert_eq!(link_in("[the book](https://doc.rust-lang.org/book)"), Some("https://doc.rust-lang.org/book".into()));
         assert_eq!(link_in("no link here"), None);
+        assert_eq!(first_file("   Compiling hello v0.1.0 (C:\\Users\\Some One\\hello)"), Some("C:\\Users\\Some One\\hello".into()));
+        assert_eq!(first_file("C:\\Users\\Some One\\hello2"), Some("C:\\Users\\Some One\\hello2".into()));
+        assert_eq!(first_file("Look in src/ first"), Some("src/".into()));
+        assert_eq!(first_file("\\\\evil\\share\\a.txt"), None);
+        assert_eq!(places_in("a.rs, https://a.dev and b.rs").into_iter().map(|(shown, _)| shown).collect::<Vec<_>>(), ["a.rs", "https://a.dev", "b.rs"]);
+        let ls = ("C:\\x".to_string(), 50);
+        assert_eq!(listed_name("d-----        12/22/2026   7:12 PM                src", &ls), Some(("src", Click::File("C:\\x\\src".into()))));
+        assert_eq!(listed_name("-a----        12/22/2026   7:12 PM           1234 my notes.txt", &ls).unwrap().0, "my notes.txt");
+        assert_eq!(listed_name("Hello, this is not a line of ls, but it is long enough for it", &ls), None);
         for none in ["Use String::new() and io::stdin().read_line", "v1.9.1 is out", "see https://doc.rust-lang.org/book", "this and/or that", "e.g. self.x", "ab: 12:", "x1:"] {
-            assert_eq!(file_in(none), None, "{none}");
+            assert_eq!(first_file(none), None, "{none}");
         }
     }
 
@@ -1021,7 +1118,7 @@ mod tests {
         app.lines.push(("> run".to_string(), Color::White));
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        assert!(app.clickable.iter().any(|(_, click)| *click == Click::Command("run".into())));
+        assert!(app.clickable.iter().any(|(_, click)| *click == Click::Run("run".into())));
         assert!(app.clickable.iter().any(|(area, click)| *click == Click::Input && area.y == 17));
     }
 

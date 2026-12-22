@@ -414,9 +414,12 @@ impl App {
                 self.come_back(terminal)?;
             }
             if let Some(line) = self.run_next.take()
-                && self.handle(self.read(&line), terminal)?
+                && !self.busy()
             {
-                return Ok(());
+                self.start_line(&line, false);
+                if self.handle(self.read(&line), terminal)? {
+                    return Ok(());
+                }
             }
             // ratatui shows the cursor after writing the changed letters and only then moves it to
             // the input box, so it flashed as a "|" on the shimmering word. Hide it while drawing,
@@ -613,13 +616,10 @@ impl App {
                     if line.trim().is_empty() {
                         continue;
                     }
-                    self.history.push(line.clone());
-                    self.history_pos = self.history.len();
-                    self.say(&format!("> {line}"), Color::White);
-                    self.started = Instant::now();
-                    self.undo.you_ran_something();
                     // In claude and codex mode every line is a question (but undo and redo); in rust and python mode it's a command.
-                    let action = if self.mode.is_ai() && !["undo", "redo"].contains(&line.trim()) { commands::Action::Ask(None, line.trim().to_string()) } else { self.read(&line) };
+                    let question = self.mode.is_ai() && !["undo", "redo"].contains(&line.trim());
+                    self.start_line(&line, question);
+                    let action = if question { commands::Action::Ask(None, line.trim().to_string()) } else { self.read(&line) };
                     if self.handle(action, terminal)? {
                         return Ok(());
                     }
@@ -686,6 +686,16 @@ impl App {
     /// The version at the top: Python's in python mode, else Rust's.
     fn language_version(&self) -> &str {
         if self.mode == Mode::Python { python::version().unwrap_or("Python not found") } else { &self.rust_version }
+    }
+
+    /// Shows and remembers a line you typed or clicked, right before it runs. (Gray, so a click on an old question never runs it.)
+    fn start_line(&mut self, line: &str, question: bool) {
+        self.scroll = 0;
+        self.history.push(line.to_string());
+        self.history_pos = self.history.len();
+        self.say(&format!("> {line}"), if question { Color::Gray } else { Color::White });
+        self.started = Instant::now();
+        self.undo.you_ran_something();
     }
 
     /// Reads a typed command in the language you're in.
@@ -783,7 +793,14 @@ impl App {
                 match click {
                     Click::ListRow(i) => {
                         if let Some((name, args, _)) = self.suggestions().get(i).copied() {
-                            self.set_input(if args.is_empty() { name.to_string() } else { format!("{name} ") });
+                            let fill = if args.is_empty() { name.to_string() } else { format!("{name} ") };
+                            // Python's own words, like for, are only typed.
+                            if let Some(Click::Run(command)) = commands::click_on(name, &commands::clickable(self.python), false) {
+                                self.set_input(String::new());
+                                self.run_next = Some(command);
+                            } else {
+                                self.set_input(fill);
+                            }
                         }
                     }
                     Click::ApprovalRow(i) => {
@@ -819,6 +836,9 @@ impl App {
                     }
                     Click::Mode if self.picker.is_none() && self.question.is_none() && self.approval.is_none() => self.switch_mode(),
                     Click::Mode => {} // a card is open: answer it first
+                    // A card is open: answer it first.
+                    Click::Run(_) | Click::Command(_) if self.picker.is_some() || self.question.is_some() || self.approval.is_some() => {}
+                    Click::Run(command) => self.run_next = Some(command),
                     Click::Command(command) => self.set_input(command),
                     Click::Update => self.run_next = Some("update".into()),
                     Click::Undo => {
@@ -857,32 +877,34 @@ impl App {
     fn open_place(&mut self, place: &str) {
         use std::os::windows::process::CommandExt; // raw_arg: explorer needs /select,"path" exactly
         use std::process::Command;
-        let name = place.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':'); // main.rs:4 -> main.rs
-        let line = &place[name.len()..];
-        let path = match name.strip_prefix('~') {
-            Some(rest) => commands::home().join(rest.trim_start_matches(['\\', '/'])),
-            None => std::path::PathBuf::from(name),
-        };
         // A short path is from the current folder, or from the folder Claude works in.
-        let found = [std::env::current_dir().ok(), commands::claude_dir().ok()]
-            .into_iter()
-            .flatten()
-            .map(|folder| folder.join(&path))
-            .find(|full| full.exists());
-        let Some(full) = found else {
+        let find = |name: &str| {
+            let path = match name.strip_prefix('~') {
+                Some(rest) => commands::home().join(rest.trim_start_matches(['\\', '/'])),
+                None => std::path::PathBuf::from(name),
+            };
+            let folders = [std::env::current_dir().ok(), commands::claude_dir().ok()];
+            folders.into_iter().flatten().map(|folder| folder.join(&path)).find(|full| full.exists())
+        };
+        // As it is (hello2), without the line number (main.rs:4), or up to a space (C:\x\hello is not here).
+        let shorter = std::iter::successors(Some(place), |place| place.rsplit_once(' ').map(|(start, _)| start));
+        let found = shorter.flat_map(|place| [place, place.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':')]).find_map(|name| Some((find(name)?, name)));
+        let Some((full, name)) = found.filter(|(_, name)| !name.is_empty()) else {
             return self.say(&format!("x Couldn't find {place}"), ERROR);
         };
+        let line = place[name.len()..].split(' ').next().unwrap_or(""); // ":4:20", or nothing
         let shown = full.display().to_string().replace('/', "\\");
-        let vs_code = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join("code.cmd").exists()));
+        let vs_code = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|dir| dir.join("code.cmd")).find(|code| code.exists()));
         let opened = if full.is_dir() {
             Command::new("explorer").raw_arg(format!("\"{shown}\"")).spawn()
-        } else if vs_code && !full.extension().is_some_and(|e| ["zip", "exe", "png", "jpg", "ico"].contains(&e.to_string_lossy().to_lowercase().as_str())) {
-            Command::new("cmd").args(["/C", "code", "--goto"]).arg(format!("{shown}{line}")).spawn()
+        } else if let Some(code) = vs_code.as_ref().filter(|_| !full.extension().is_some_and(|e| ["zip", "exe", "png", "jpg", "ico"].contains(&e.to_string_lossy().to_lowercase().as_str()))) {
+            // Not through cmd /C: there a file named "a&calc.txt" would start calc.
+            Command::new(code).arg("--goto").arg(format!("{shown}{line}")).spawn()
         } else {
             Command::new("explorer").raw_arg(format!("/select,\"{shown}\"")).spawn()
         };
         match opened {
-            Ok(_) if full.is_dir() || !vs_code => self.say(&format!("Showing {shown} in File Explorer…"), ACCENT),
+            Ok(_) if full.is_dir() || vs_code.is_none() => self.say(&format!("Showing {shown} in File Explorer…"), ACCENT),
             Ok(_) => self.say(&format!("Opening {shown} in VS Code…"), ACCENT),
             Err(e) => self.say(&format!("x Could not open it: {e}"), ERROR),
         }

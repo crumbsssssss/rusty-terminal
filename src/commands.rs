@@ -11,7 +11,7 @@ use ratatui::style::Color;
 use crate::App;
 use crate::ask::{Ai, Pick, any_ai};
 use crate::community::Tab;
-use crate::ui::{ACCENT, BLUE, ERROR, TEXT};
+use crate::ui::{ACCENT, BLUE, Click, ERROR, TEXT};
 
 // Places the Rust Academy book may be; `book` opens the first one that exists.
 fn books() -> [PathBuf; 2] {
@@ -218,11 +218,64 @@ pub(crate) fn is_rust_only(name: &str) -> bool {
 }
 
 /// The commands to show in this language: its own, the ones for everything, and your plugins'.
-pub(crate) fn list(python: bool) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+pub(crate) fn list(python: bool) -> Vec<&'static Listed> {
+    list_with(python, if python { crate::python_words::WORDS } else { &[] })
+}
+
+type Listed = (&'static str, &'static str, &'static str);
+
+fn list_with(python: bool, words: &'static [Listed]) -> Vec<&'static Listed> {
     let own = if python { crate::python::COMMANDS } else { &[] };
     let shared = COMMANDS.iter().filter(|(name, _, _)| shown(name) && !(python && (is_rust_only(name) || own.iter().any(|(own, _, _)| own == name))));
-    let words = if python { crate::python_words::WORDS } else { &[] };
     own.iter().chain(words).chain(shared).chain(crate::community::plugin_commands()).collect()
+}
+
+/// The commands a click can run: the list without Python's own words.
+pub(crate) fn clickable(python: bool) -> Vec<&'static Listed> {
+    list_with(python, &[])
+}
+
+/// These also work without the word after them.
+const WORD_OPTIONAL: [&str; 3] = ["run", "theme", "color"];
+/// A click only types these: publishing can't be taken back, git can do anything, and the rest needs your own words.
+const ONLY_TYPED: [&str; 8] = ["cargo publish", "cargo yank", "cargo owner", "git", "ask", "askclaude", "askcodex", "note"];
+
+/// What a click on `text` does when that is a command: run it, or only type it when you have to add something.
+/// `again`: you ran exactly this before, so it runs with its own words too.
+pub(crate) fn click_on(text: &str, commands: &[&'static Listed], again: bool) -> Option<Click> {
+    let is = |name: &str| text.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
+    let exact = commands.iter().find(|(name, _, _)| *name == text);
+    let (_, args, _) = exact.or_else(|| commands.iter().find(|(name, _, _)| is(name)))?;
+    let ready = if exact.is_some() { args.is_empty() || WORD_OPTIONAL.contains(&text) } else { again };
+    Some(if ready && !ONLY_TYPED.iter().any(|name| is(name)) {
+        Click::Run(text.to_string())
+    } else {
+        Click::Command(if exact.is_some() && !args.is_empty() { format!("{text} ") } else { text.to_string() })
+    })
+}
+
+/// Is this line one of help's? (Other blue lines can have the same words, like a theme named rust.)
+pub(crate) fn is_help(line: &str) -> bool {
+    static LINES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    LINES.get_or_init(|| HELP.iter().chain(crate::python::HELP).map(|line| fill_in(line)).collect()).contains(line)
+}
+
+/// The commands in one line of help, like "add (crate)": what is on screen, and the click.
+pub(crate) fn clicks_in_help(line: &str, commands: &[&'static Listed]) -> Vec<(String, Click)> {
+    let pieces = line.split("  ").map(str::trim).filter(|piece| !piece.is_empty());
+    let known = |piece: &str| {
+        let name = piece.split(" (").next().unwrap_or(piece);
+        commands.iter().any(|(command, _, _)| *command == name).then(|| click_on(name, commands, false))?.map(|click| (piece.to_string(), click))
+    };
+    pieces.filter_map(known).collect()
+}
+
+/// The commands in one line of an answer: `cargo run`, or a line of a code block. Not exit: that word is
+/// often just part of the story, and a click on it would close Velora.
+pub(crate) fn clicks_in_answer(line: &str, in_code: bool, commands: &[&'static Listed]) -> Vec<(String, Click)> {
+    let pieces: Vec<&str> = if in_code { vec![line.trim()] } else { line.split('`').skip(1).step_by(2).collect() };
+    let click = |piece: &str| click_on(piece, commands, false).filter(|_| !["exit", "quit"].contains(&piece)).map(|click| (piece.to_string(), click));
+    pieces.into_iter().filter_map(click).collect()
 }
 
 /// The command closest to a misspelled word (at most 2 changes away), if any.
@@ -319,7 +372,7 @@ pub(crate) const HELP: &[&str] = &[
     "  drag the mouse    select text; then Ctrl+C copies it (Ctrl+V pastes)",
     "  Ctrl+A            select what you typed (type to replace it, Ctrl+C to copy it)",
     "  Esc twice         stop the running command, or else the AI",
-    "  Esc               stop an answer",
+    "  click a command   runs it (or only types it, when you have to add something)",
 ];
 
 /// What one line of input asks for.
@@ -602,7 +655,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 43] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 44] = [
+    ("2.1.6", &["Click a command to run it: in the Tab list, in help, in an answer, or one you ran before", "Every link, file and folder on the screen is underlined and opens with a click, also the ones ls shows and the folder at the top"]),
     ("2.1.5", &["undo takes back what Claude or Codex changed in your files, and redo changes it again", "The card where they ask for a change has pages, so you can read all of it before you say yes", "You can run other commands while Claude or Codex works", "Esc twice stops a command or an answer. Ctrl+C only copies now, it never stops anything", "Text you select with Shift is blue too"]),
     ("2.1.4", &["Paste a whole Python program in python mode and press Enter: it keeps its lines and runs", "Code you paste into a question for Claude or Codex keeps its lines too", "ChatGPT has its own effort: type effort and pick ChatGPT effort, under max", "Text you select turns blue", "The claude theme is now called default"]),
     ("2.1.3", &["Codex has its own blue: the whole screen changes colour in codex mode and while Codex answers", "Claude and Codex know your mode, model, effort, theme and Remote Control by themselves, and hear about it when you change one", "Their questions can have pages: go through them with the left and right arrows, and type your own answer right on the card", "community says which language each thing is for: Rust, Python or any", "Every red error has \"Ask AI about this\" under it, also cd and Python ones. It lets you pick Claude or Codex, and so does why", "cd knows $HOME, %USERPROFILE% and /d, and cd downloads works from anywhere"]),
@@ -1373,5 +1427,31 @@ mod tests {
         assert!(!prompt_is_rust(r#"{"prompt":"rustacean"}"#));
         assert!(!prompt_is_rust(r#"{"prompt":"how do I learn rust"}"#));
         assert!(!prompt_is_rust(r#"{"cwd":"rust"}"#));
+    }
+
+    #[test]
+    fn a_click_runs_a_command_or_types_it() {
+        let rust = clickable(false);
+        let run = |text: &str| Some(Click::Run(text.into()));
+        let typed = |text: &str| Some(Click::Command(text.into()));
+        assert_eq!(click_on("cargo run", &rust, false), run("cargo run"));
+        assert_eq!(click_on("theme", &rust, false), run("theme"));
+        assert_eq!(click_on("add", &rust, false), typed("add "));
+        assert_eq!(click_on("cargo publish", &rust, false), typed("cargo publish"));
+        // Yours runs again with its own words; one from an answer waits for your Enter.
+        assert_eq!(click_on("add rand", &rust, true), run("add rand"));
+        assert_eq!(click_on("cargo add rand", &rust, false), typed("cargo add rand"));
+        assert_eq!(click_on("git push", &rust, true), typed("git push"));
+        assert_eq!(click_on("cargo publish --dry-run", &rust, true), typed("cargo publish --dry-run"));
+        for other in ["Remove-Item x", "running", ""] {
+            assert_eq!(click_on(other, &rust, true), None);
+        }
+        assert_eq!(click_on("for", &clickable(true), true), None); // Python's own word
+
+        let names = |found: Vec<(String, Click)>| found.into_iter().map(|(_, click)| click).collect::<Vec<_>>();
+        assert_eq!(names(clicks_in_help("  build  release    build it, or run it", &rust)), [Click::Run("build".into()), Click::Run("release".into())]);
+        assert_eq!(names(clicks_in_help(&fill_in("  add CRATE         add one            remove CRATE     take one out"), &rust)), [Click::Command("add ".into()), Click::Command("remove ".into())]);
+        assert_eq!(names(clicks_in_answer("Type `cargo run`, not `Vec` or run or `exit`.", false, &rust)), [Click::Run("cargo run".into())]);
+        assert_eq!(names(clicks_in_answer("  cargo build", true, &rust)), [Click::Run("cargo build".into())]);
     }
 }

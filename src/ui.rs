@@ -635,8 +635,9 @@ impl App {
 
         // The picker, in the same colours as the command list (and Claude Code's /model list).
         if let Some(picker) = &self.picker {
-            let step = if picker.question.is_some() { if picker.pick == Pick::Effort { " (2 of 2)" } else { " (1 of 2)" } } else { "" };
+            let step = if picker.question.is_some() && picker.pick != Pick::Who { if picker.pick == Pick::Effort { " (2 of 2)" } else { " (1 of 2)" } } else { "" };
             let title = match picker.pick {
+                Pick::Who => "Who should answer?",
                 Pick::Model => "Pick a Claude model",
                 Pick::OtherModel => "Pick an older Claude model",
                 Pick::ChatGpt => "Pick a ChatGPT model",

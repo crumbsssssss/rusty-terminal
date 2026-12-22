@@ -584,7 +584,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 39] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 40] = [
+    ("2.1.2", &["ask lets you pick who answers, Claude Code or Codex, when you have both"]),
     ("2.1.1", &["python mode runs Python itself: print(\"Hello\"), x = 5 and so on. Names you make stay until you close Velora", "Tab in python mode lists every word of Python, its modules and its tools, and says what each one does", "Velora finds Python even when it isn't on the PATH, and shows its version at the top in python mode", "Velora community has its own logo"]),
     ("2.1.0", &["community: projects, plugins and extensions from other people. Everything is scanned before you use it", "submit: send in your own, with a title and a description", "codex mode: Shift+Tab, codex and askcodex, if you have Codex", "model has the ChatGPT models too, and ask works with Claude or ChatGPT", "python mode: Shift+Tab or python. new, run, test and add work for Python, and each project keeps its own packages", "A program's question (like Your name?) shows before you answer it"]),
     ("2.0.10", &["The edge around the window keeps the theme's colour, so no black edge in light themes", "\"copied\" shows when you press Ctrl+C, not already when you select", "Money is shorter: $0 or $1.5 instead of $0.0000"]),
@@ -675,7 +676,8 @@ impl App {
             Action::Remote(false) if !crate::remote::is_on() => self.say("Remote Control isn't on.", ACCENT),
             Action::Remote(false) => crate::remote::stop(),
             // ask uses the saved model and effort; change them with the model and effort commands.
-            Action::Ask(who, question) => self.ask_who(who.unwrap_or(self.ai()), &question),
+            Action::Ask(Some(who), question) => self.ask_who(who, &question),
+            Action::Ask(None, question) => self.ask_either(&question),
             Action::Codex => self.open_codex(terminal)?,
             Action::Community(tab) => self.open_community(terminal, tab)?,
             Action::NewPlugin(name) => match crate::community::new_plugin(&name) {

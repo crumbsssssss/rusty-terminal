@@ -175,6 +175,7 @@ pub(crate) fn any_ai() -> bool {
 /// Which choice the picker asks for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Pick {
+    Who, // who answers this question: only when you have both
     Model,
     OtherModel, // the older models, opened by the "Other models" row
     ChatGpt,    // the ChatGPT models, only for people with Codex
@@ -186,6 +187,7 @@ impl Pick {
     pub(crate) fn rows(self) -> Vec<(String, String)> {
         let own = |rows: &[(&str, &str)]| rows.iter().map(|(name, about)| (name.to_string(), about.to_string())).collect::<Vec<_>>();
         match self {
+            Pick::Who => own(&[("Claude Code", ""), ("Codex", "")]),
             Pick::Model if crate::codex::ready() => [own(&MODELS[..=OTHER]), own(&[("ChatGPT models", "")])].concat(),
             Pick::Model => own(&MODELS[..=OTHER]),
             Pick::OtherModel => own(&MODELS[OTHER + 1..]),
@@ -321,6 +323,7 @@ impl App {
 
     fn open_list(&mut self, pick: Pick, question: Option<String>) {
         let selected = match pick {
+            Pick::Who => self.ai() as usize, // the one you picked last time
             Pick::ChatGpt => crate::codex::models().iter().position(|model| model.id == self.gpt).unwrap_or(0),
             Pick::Model => self.model.min(OTHER), // an older model is behind the "Other models" row
             Pick::OtherModel => self.model.saturating_sub(OTHER + 1),
@@ -360,9 +363,10 @@ impl App {
                         self.use_ai(Ai::Claude);
                     }
                     Pick::Effort => self.effort = picker.selected,
+                    Pick::Who => self.use_ai(if picker.selected == 0 { Ai::Claude } else { Ai::Codex }),
                 }
                 // ask chooses the effort next.
-                if picker.pick != Pick::Effort && picker.question.is_some() {
+                if !matches!(picker.pick, Pick::Effort | Pick::Who) && picker.question.is_some() {
                     return self.open_list(Pick::Effort, picker.question);
                 }
                 let ai = format!("{} {}", self.ai.name().to_lowercase(), self.gpt);
@@ -410,6 +414,15 @@ impl App {
 
     pub(crate) fn ask(&mut self, question: &str) {
         self.ask_who(self.ai(), question);
+    }
+
+    /// The ask command: with both Claude and Codex here, it first asks which one you want.
+    pub(crate) fn ask_either(&mut self, question: &str) {
+        if self.mode.is_ai() || !(crate::plan::ready() && crate::codex::ready()) {
+            self.ask(question);
+        } else if !self.busy() {
+            self.open_list(Pick::Who, Some(question.to_string()));
+        }
     }
 
     pub(crate) fn ask_who(&mut self, ai: Ai, question: &str) {
@@ -624,6 +637,23 @@ mod tests {
         std::fs::write(&path, "model=claude-opus-4-8\n").unwrap();
         assert_eq!(MODELS[load_settings(&path).0].0, "Opus 4.8"); // an older model stays picked
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn ask_lets_you_pick_who_answers() {
+        let mut app = App::new();
+        app.mode = Mode::Rust;
+        app.ai = Ai::Claude;
+        crate::codex::TEST_READY.set(true);
+        app.ask_either("why?");
+        let picker = app.picker.as_ref().unwrap();
+        assert_eq!((picker.pick, picker.selected, picker.question.as_deref()), (Pick::Who, 0, Some("why?")));
+        app.picker_key(KeyCode::Esc); // nobody was asked
+        assert!(app.picker.is_none() && app.running.is_none());
+        app.ai = Ai::Codex;
+        app.ask_either("why?");
+        assert_eq!(app.picker.as_ref().unwrap().selected, 1); // it starts on the last one you picked
+        crate::codex::TEST_READY.set(false);
     }
 
     #[test]

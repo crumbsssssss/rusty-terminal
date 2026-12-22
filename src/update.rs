@@ -15,7 +15,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Gauge, Paragraph};
 
 use crate::os::{CURL, NOWHERE, WINDOWS};
-use crate::ui::{ACCENT, BLUE, ERROR, OUTLINE, TEXT, outline};
+use crate::ui::{ACCENT, BLUE, ERROR, TEXT};
 
 /// Where new versions are published (GitHub Releases).
 const REPO: &str = "crumbsssssss/velora-terminal";
@@ -240,8 +240,6 @@ pub(crate) fn downgrade(theme: &str, releases: &[Release], demo: bool) -> io::Re
     result
 }
 
-/// How wide the outline of the picked row is.
-const ROW: usize = 48;
 /// How many versions the downgrade page lists: one for each number key. `downgrade 2.0.3` gets an older one.
 const LISTED: usize = 9;
 
@@ -256,9 +254,6 @@ pub(crate) fn older_list(releases: &[Release], choice: usize) -> (Vec<Line<'stat
         } else {
             Line::from(format!("    {name}")).fg(TEXT)
         });
-        if i == choice {
-            outline(&mut lines, first + i, ROW);
-        }
     }
     lines.extend([Line::from(""), Line::from("  Your settings and projects stay. Type update later to get the newest again.").fg(TEXT)]);
     lines.extend([Line::from("  ↑↓ pick   Enter, its number or a click gets it   Esc back").fg(DIM), Line::from("")]);
@@ -292,10 +287,6 @@ pub(crate) fn choices(release: &Release, choice: usize) -> Vec<Line<'static>> {
         } else {
             Line::from(format!("    {option}")).fg(TEXT)
         });
-        if i == choice {
-            let row = lines.len() - 1;
-            outline(&mut lines, row, ROW);
-        }
     }
     lines.extend([Line::from(""), Line::from("  ↑↓ pick   Enter choose   Y update   C changelog   N or Esc not now").fg(DIM)]);
     lines
@@ -390,9 +381,8 @@ fn pick(terminal: &mut ratatui::DefaultTerminal, picture: &str, columns: u16, ti
                 _ => {}
             },
             Event::Mouse(mouse) if matches!(mouse.kind, event::MouseEventKind::Down(_)) => {
-                if let Some(row) = (mouse.row as usize).checked_sub(4 + first).filter(|row| *row < options + OUTLINE) {
-                    // The marked one is three lines high, with its outline.
-                    return Ok(Some(if row < *choice { row } else { row.saturating_sub(OUTLINE).max(*choice) }));
+                if let Some(row) = (mouse.row as usize).checked_sub(4 + first).filter(|row| *row < options) {
+                    return Ok(Some(row));
                 }
             }
             Event::Resize(..) => drawn = false,
@@ -419,9 +409,6 @@ pub(crate) fn systems(choice: usize) -> (Vec<Line<'static>>, usize) {
         } else {
             Line::from(vec![Span::from(format!("    {name}")).fg(TEXT), Span::from(here).fg(DIM)])
         });
-        if i == choice {
-            outline(&mut lines, first + i, ROW);
-        }
     }
     let (_, part, how) = SYSTEMS[choice];
     lines.extend([
@@ -637,8 +624,7 @@ mod tests {
         assert_eq!(found[1].url, "https://x/v2.0.10");
         assert!(older("no internet", "2.4.0").is_empty());
         let (lines, first) = older_list(&found, 1);
-        assert!(lines[first + 2].to_string().starts_with("│ › 2. v2.0.10  (0.0 MB download)  "));
-        assert_eq!(lines[first + 1].width(), lines[first + 2].width());
+        assert_eq!(lines[first + 1].to_string(), "  › 2. v2.0.10  (0.0 MB download)");
     }
 
     #[test]

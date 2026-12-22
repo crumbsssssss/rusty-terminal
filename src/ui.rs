@@ -162,36 +162,6 @@ fn row_style(picked: bool, colour: Color) -> Style {
     if picked { Style::new().fg(colour).bold() } else { Style::new().fg(TEXT) }
 }
 
-/// How many lines the outline of the row you're on adds to a list.
-pub(crate) const OUTLINE: usize = 2;
-
-/// Puts a blue outline, `width` wide, around the row you're on: the lines from number `from` on, which start with a space.
-pub(crate) fn outline(lines: &mut Vec<Line<'static>>, from: usize, width: usize) {
-    let width = width.max(6);
-    for line in &mut lines[from..] {
-        // Cut to what fits, without the space it starts with: the side of the outline comes there.
-        let (mut spans, mut room, mut skip) = (vec![Span::from("│").fg(BLUE)], width - 2, 1);
-        for span in &line.spans {
-            let mut text = String::new();
-            for c in span.content.chars().skip(std::mem::take(&mut skip)) {
-                let size = Span::from(c.to_string()).width();
-                if size > room {
-                    room = 0;
-                    break;
-                }
-                room -= size;
-                text.push(c);
-            }
-            spans.push(Span::styled(text, line.style.patch(span.style)));
-        }
-        spans.extend([Span::from(" ".repeat(width - 1 - spans.iter().map(Span::width).sum::<usize>())), Span::from("│").fg(BLUE)]);
-        *line = Line::from(spans);
-    }
-    let edge = |left: &str, right: &str| Line::from(format!("{left}{}{right}", "─".repeat(width - 2))).fg(BLUE);
-    lines.insert(from, edge("╭", "╮"));
-    lines.push(edge("╰", "╯"));
-}
-
 /// "✻ Pondering… (12s · ↓ 340 tokens)", like Claude Code. `start` makes each one begin with another verb.
 fn thinking(who: &str, (colour, light_colour): (Color, Color), elapsed: std::time::Duration, tokens: u64, start: usize) -> Line<'static> {
     let frame_number = (elapsed.as_millis() / 180) as usize; // a new frame every 0.18 s
@@ -626,16 +596,15 @@ impl App {
         self.clickable.clear(); // filled again below, as each clickable thing is drawn
         let list = self.suggestions();
         let list_height = list.len().min(LIST_ROWS);
-        let list_box = if list.is_empty() { 0 } else { list_height + OUTLINE }; // on the screen
         // The model/effort picker: a title row and one row per choice.
-        let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows().len() + 1 + OUTLINE);
+        let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows().len() + 1);
         // Claude's question card: borders, the question, a gap, each choice (and its words), "something else", hints.
         // Claude's change card: borders, what, where, gap, the change, gap, question, 3 choices, gap, hints.
         let change = self.approval.as_mut().map(|a| a.show_page(frame.area().width.saturating_sub(6).max(10) as usize)).unwrap_or_default();
-        let approval_height = if self.approval.is_some() { 12 + OUTLINE + change.len() } else { 0 };
+        let approval_height = if self.approval.is_some() { 12 + change.len() } else { 0 };
         let question_height = self.question.as_ref().map_or(0, |card| {
             // 2 borders + question + gap + "something else" + gap + hints = 7, plus the choices, and the pages and a gap.
-            7 + OUTLINE + if card.pages.len() > 1 { 2 } else { 0 } + card.now().options.iter().map(|(_, about)| if about.is_empty() { 1 } else { 2 }).sum::<usize>()
+            7 + if card.pages.len() > 1 { 2 } else { 0 } + card.now().options.iter().map(|(_, about)| if about.is_empty() { 1 } else { 2 }).sum::<usize>()
         });
         // Hide the header on short windows so the output still has room.
         let header_height = if frame.area().height >= 16 { 4 } else { 0 };
@@ -649,7 +618,7 @@ impl App {
         let [header, output, popup, rule_top, input, rule_bottom, mode] = Layout::vertical([
             Length(header_height),
             Min(1),
-            Length((list_box + picker_height + question_height + approval_height) as u16),
+            Length((list_height + picker_height + question_height + approval_height) as u16),
             Length(1),
             Length(input_rows as u16),
             Length(1),
@@ -862,10 +831,9 @@ impl App {
         let first = selected.saturating_sub(list_height.saturating_sub(1));
         let typed = self.input.trim().trim_start_matches('/');
         let mut list_lines = Vec::new();
-        for (i, (name, args, about)) in list.iter().enumerate().skip(first).take(list_height) {
+        for (k, (i, (name, args, about))) in list.iter().enumerate().skip(first).take(list_height).enumerate() {
+            self.clickable.push((Rect { y: popup.y + k as u16, height: 1, ..popup }, Click::ListRow(i)));
             let picked = i == selected;
-            let start = list_lines.len();
-            self.clickable.push((Rect { y: popup.y + start as u16, height: if picked { 1 + OUTLINE as u16 } else { 1 }, ..popup }, Click::ListRow(i)));
             // A close spelling, not a real match: say so (Tab picks it).
             let label = if name.starts_with(typed) { "" } else { "   did you mean?" };
             let mut rest = format!(" {}", crate::commands::fill_in(args));
@@ -875,17 +843,14 @@ impl App {
             }
             list_lines.push(Line::from(vec![
                 Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
-                Span::styled(name.to_string(), row_style(picked, BLUE)),
+                Span::styled(*name, row_style(picked, BLUE)),
                 Span::from(rest).fg(DIM),
                 Span::from(label).fg(DIM).italic(),
             ]));
-            if picked {
-                outline(&mut list_lines, start, popup.width.saturating_sub(1) as usize); // (the scrollbar is on the right)
-            }
         }
         frame.render_widget(Paragraph::new(list_lines), popup);
         // The list's own scrollbar on the right when it has more rows than fit; the wheel moves it.
-        let list_rect = Rect { height: list_box as u16, ..popup };
+        let list_rect = Rect { height: list_height as u16, ..popup };
         self.list_area = (!list.is_empty() && self.picker.is_none()).then_some(list_rect);
         if list.len() > list_height {
             use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
@@ -912,12 +877,11 @@ impl App {
             };
             let choices = picker.pick.rows();
             let mut lines = vec![Line::from(vec![Span::from(format!("  {title}")).fg(TEXT).bold(), Span::from(step).fg(DIM)])];
-            let size = 10 + choices.iter().map(|(name, about)| name.chars().count().max(14) + if picker.pick == Pick::Effort { about.chars().count() } else { 0 }).max().unwrap_or(0);
             for (i, (name, about)) in choices.iter().enumerate() {
-                let (start, picked) = (lines.len(), i == picker.selected);
-                let row = Rect { y: popup.y + start as u16, height: if picked { 1 + OUTLINE as u16 } else { 1 }, ..popup };
+                let row = Rect { y: popup.y + 1 + i as u16, height: 1, ..popup };
                 self.clickable.retain(|(_, click)| !matches!(click, Click::ListRow(_))); // the picker covers the list
                 self.clickable.push((row, Click::PickerRow(i)));
+                let picked = i == picker.selected;
                 let locked = crate::plan::locked(name); // grey: this plan can't use it
                 let about = if picker.pick == Pick::Effort { about.as_str() } else { "" }; // a model is just its name
                 // Who should answer: each one in its own colour. Claude's models are Claude's, and ChatGPT's are Codex's.
@@ -934,11 +898,8 @@ impl App {
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
                     Span::from(format!("{:<4}{name:<14}", format!("{}.", i + 1))).style(style),
-                    Span::from(about.to_string()).fg(if picked { colour } else { DIM }),
+                    Span::from(about).fg(if picked { colour } else { DIM }),
                 ]));
-                if picked {
-                    outline(&mut lines, start, size.min(popup.width as usize));
-                }
             }
             frame.render_widget(Paragraph::new(lines), popup);
         }
@@ -966,17 +927,12 @@ impl App {
             let rows = question.options.iter().map(|(label, about)| (label.as_str(), about.as_str())).chain([(own, "")]);
             for (i, (label, about)) in rows.enumerate() {
                 let picked = i == question.selected;
-                let start = lines.len();
-                let height = 1 + u16::from(!about.is_empty()) + if picked { OUTLINE as u16 } else { 0 };
-                let row = Rect { y: card.y + 1 + start as u16, height, ..card };
+                let row = Rect { y: card.y + 1 + lines.len() as u16, height: 1 + u16::from(!about.is_empty()), ..card };
                 self.clickable.push((row, Click::QuestionRow(i)));
                 let row = format!("{}{}. {label}", if picked { " ❯ " } else { "   " }, i + 1);
                 lines.push(Line::styled(row, row_style(picked, ai_colour(self.asked))));
                 if !about.is_empty() {
                     lines.push(Line::from(format!("      {about}")).fg(DIM));
-                }
-                if picked {
-                    outline(&mut lines, start, card.width.saturating_sub(2) as usize);
                 }
             }
             lines.extend([Line::from(""), Line::from(format!(" Enter to select · ↑/↓ to navigate · {}1-9 to pick · Esc to close", if last > 0 { "←/→ other page · " } else { "" })).fg(DIM)]);
@@ -1017,13 +973,9 @@ impl App {
             lines.extend([Line::from(""), Line::from(" Do you want to make this change?").fg(TEXT)]);
             for (i, label) in crate::approve::OPTIONS.iter().enumerate() {
                 let picked = i == approval.selected;
-                let start = lines.len();
-                self.clickable.push((Rect { y: card.y + 1 + start as u16, height: if picked { 1 + OUTLINE as u16 } else { 1 }, ..card }, Click::ApprovalRow(i)));
+                self.clickable.push((Rect { y: card.y + 1 + lines.len() as u16, height: 1, ..card }, Click::ApprovalRow(i)));
                 let row = format!("{}{}. {label}", if picked { " ❯ " } else { "   " }, i + 1);
                 lines.push(Line::styled(row, row_style(picked, ai_colour(self.asked))));
-                if picked {
-                    outline(&mut lines, start, card.width.saturating_sub(2) as usize);
-                }
             }
             lines.extend([Line::from(""), Line::from(format!(" Enter to select · ↑/↓ to navigate · {}1-3 to pick · Esc to say no", if approval.pages > 1 { "←/→ other page · " } else { "" })).fg(DIM)]);
             let block = ratatui::widgets::Block::bordered()

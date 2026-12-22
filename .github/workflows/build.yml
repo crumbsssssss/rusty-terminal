@@ -41,8 +41,10 @@ jobs:
           path: velora-${{ matrix.name }}.tar.gz
 
   release:
-    if: github.event_name == 'release'
-    needs: build # only when it works on every system
+    # Each file is only there when its own tests passed. When GitHub has no free Mac, the others still go up, and
+    # "Re-run failed jobs" adds the missing one.
+    if: always() && github.event_name == 'release'
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write # to add the files to the release

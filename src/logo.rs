@@ -9,14 +9,14 @@ use std::sync::Mutex;
 
 use ratatui::style::Color;
 
-/// Velora's own colours: a brown tile with a cream ">_".
-pub(crate) const BROWN: [u8; 3] = [59, 36, 22];
-pub(crate) const CREAM: [u8; 3] = [245, 230, 200];
+/// Velora's own colours: a grey tile with a white ">_".
+pub(crate) const GREY: [u8; 3] = [78, 80, 88];
+pub(crate) const WHITE: [u8; 3] = [255, 255, 255];
 
 /// The logo's colours for a theme: (tile top-left, tile bottom-right, the ">_").
 fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
-    if theme == "default" {
-        return (BROWN, BROWN, CREAM); // the default theme has the default logo
+    if theme == "default" || theme == "dev" {
+        return (GREY, GREY, WHITE); // the default theme has the default logo, and it suits the grey theme too
     }
     if let Some(own) = crate::mytheme::of(theme) {
         return (own[8], own[8], own[9]); // exactly the colours you (or an extension) picked
@@ -309,7 +309,7 @@ pub(crate) fn icon_path(theme: &str) -> std::path::PathBuf {
             format!("own-{:x}", std::hash::Hasher::finish(&hasher))
         }
         None if let Some(own) = crate::mytheme::of(theme) => format!("{theme}-{}-prompt", crate::mytheme::tag(own)),
-        None if theme == "default" => "claude-prompt".into(), // its old name, so nobody's shortcuts and taskbar button change
+        None if theme == "default" || theme == "dev" => "grey-prompt".into(), // a new name, or Windows keeps showing the brown one
         None => format!("{theme}-prompt"), // the names without "-prompt" had the V
     };
     crate::commands::data_dir().join("icons").join(format!("{name}.ico"))
@@ -499,17 +499,17 @@ mod tests {
     fn draws_the_community_logo() {
         let logo = community_pixels("default", 64);
         let at = |x: usize, y: usize| logo[y * 64 + x];
-        assert_eq!([at(32, 22), at(32, 44), at(16, 26), at(47, 26)], [[245, 230, 200, 255]; 4]); // the heads and a body
-        assert_eq!(at(32, 8), [59, 36, 22, 255]); // the tile
+        assert_eq!([at(32, 22), at(32, 44), at(16, 26), at(47, 26)], [[255, 255, 255, 255]; 4]); // the heads and a body
+        assert_eq!(at(32, 8), [78, 80, 88, 255]); // the tile
     }
 
     #[test]
     fn draws_the_prompt_and_shrinks_a_picture() {
         let logo = pixels("default", 64);
         let at = |x: usize, y: usize| logo[y * 64 + x];
-        assert_eq!(at(15, 20), [245, 230, 200, 255]); // on the top arm of the ">"
-        assert_eq!(at(42, 44), [245, 230, 200, 255]); // on the "_"
-        assert_eq!(at(15, 32), [59, 36, 22, 255]); // between the arms: the tile
+        assert_eq!(at(15, 20), [255, 255, 255, 255]); // on the top arm of the ">"
+        assert_eq!(at(42, 44), [255, 255, 255, 255]); // on the "_"
+        assert_eq!(at(15, 32), [78, 80, 88, 255]); // between the arms: the tile
         assert_eq!(at(0, 0)[3], 0); // outside the round corner
         // A picture that is red (blue, green, red, solid) on the left and see-through on the right.
         let picture: Vec<u8> = (0..PICTURE * PICTURE).flat_map(|i| if i % PICTURE < PICTURE / 2 { [0, 0, 255, 255] } else { [0; 4] }).collect();

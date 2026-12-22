@@ -236,18 +236,17 @@ mod tests {
         let mut app = App::new();
         app.say("  https://example.com", ratatui::style::Color::White);
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
-        let size = ratatui::layout::Size::new(100, 30);
         let mouse = |kind, column, row| MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
         terminal.draw(|frame| app.draw(frame)).unwrap();
         let link = app.clickable.iter().find(|(_, click)| matches!(click, crate::ui::Click::Link(_))).unwrap().0;
         let lines = app.lines.len();
-        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, link.y), size);
-        app.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 40, link.y), size);
+        app.mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, link.y));
+        app.mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 40, link.y));
         terminal.draw(|frame| { app.draw(frame); app.mark_drag(frame.buffer_mut()) }).unwrap();
         assert_eq!(app.drag.as_ref().unwrap().text, "https://example.com");
         let cell = &terminal.backend().buffer()[(4, link.y)];
         assert_eq!((cell.fg, cell.bg), crate::ui::selected_colours(&app.theme)); // blue behind it
-        app.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 40, link.y), size);
+        app.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 40, link.y));
         assert!(app.copied.is_none()); // only marked so far: "copied" shows after Ctrl+C
         assert_eq!(app.lines.len(), lines); // and the link was not opened
         app.copy("https://example.com");

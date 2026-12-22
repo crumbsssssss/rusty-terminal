@@ -162,21 +162,63 @@ fn read_plugin(folder: &Path) -> Result<Vec<PluginCommand>, String> {
         .collect()
 }
 
+/// A word the shell itself knows, like dir, or one that Velora knows by another name.
+fn shell_word(name: &str) -> bool {
+    [
+        "ls", "dir", "cat", "cp", "copy", "mv", "move", "rm", "del", "erase", "rd", "rmdir", "md", "mkdir", "ren", "echo", "type", "man", "ps", "kill", "sleep", "sort", "tee", "where", "select", "start", "set", "history",
+        "wget", "curl", "iex", "iwr", "irm", "icm", "gc", "gci", "gm", "sc", "si", "sp", "sls", "ssh", "sudo", "if", "for", "foreach", "while", "function", "return", "param", "pushd", "popd", "chdir", "write", "compare", "diff", "export", "unset", "alias", "eval", "exec", "read", "trap", "test",
+        "py", "pip", "python", "npm", "node", "codexmode", "pythonmode", "upgrade", "fast", "source", "colour",
+    ]
+    .contains(&name)
+}
+
+/// Velora's own commands, in rust and python mode.
+fn our_word(name: &str) -> bool {
+    crate::commands::COMMANDS.iter().chain(crate::python::COMMANDS).any(|(command, _, _)| *command == name)
+}
+
+/// A program on this computer.
+fn installed(name: &str) -> bool {
+    !crate::os::WINDOWS && crate::os::find(name).is_some()
+        || std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| ["exe", "cmd", "bat", "com", "ps1"].iter().any(|end| dir.join(format!("{name}.{end}")).is_file())))
+}
+
+/// While an AI works you can just type to it. So is this line meant for the AI (true), or is it a command?
+/// A command starts with a word that Velora or this computer knows. But many of those are normal words too: when the
+/// rest reads like a sentence, it's for the AI, like "run it again" or "add a button to it".
+pub(crate) fn is_talk(line: &str) -> bool {
+    // Any words can come after these.
+    let tools = ["ask", "askclaude", "askcodex", "agents", "agent", "note", "search", "cd", "git", "gh", "cargo", "rustc", "rustup", "npm", "node", "pip", "py", "echo", "ssh", "sudo", "man"];
+    // Programs with a normal word as their name.
+    let words = [
+        "find", "more", "print", "change", "make", "time", "choice", "label", "replace", "clip", "expand", "look", "who", "which", "yes", "split", "join", "open", "file", "cut", "date", "at", "as", "apply", "convert", "query", "format", "mode",
+        "compact", "recover", "control", "reset", "watch", "view", "link", "users", "last", "wait", "stat", "head", "tail", "top", "free", "true", "false", "say", "script", "fold", "paste", "install", "comm", "whatis", "whereis", "calc",
+    ];
+    let line = line.trim();
+    let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let name = word.trim_end_matches([',', '.', '!', '?', ':']).to_lowercase();
+    // .\game.exe, $x, C:\game.exe, and PowerShell's own like Get-Date
+    let verb = name.split_once('-').is_some_and(|(verb, _)| ["get", "set", "new", "remove", "start", "stop", "copy", "move", "rename", "test", "select", "where", "sort", "write", "out", "invoke", "clear", "import", "export", "measure"].contains(&verb));
+    if line.is_empty() || word.starts_with(['/', '.', '$', '&', '~']) || word.contains('\\') || verb || tools.contains(&name.as_str()) {
+        return false;
+    }
+    let plain = |word: &&str| word.trim_end_matches([',', '.', '!', '?', ':', ')']).chars().all(|c| c.is_alphabetic() || "'’".contains(c));
+    let rest: Vec<&str> = rest.split_whitespace().collect();
+    let sentence = !rest.iter().any(|word| word.starts_with('-')) && rest.iter().filter(|word| plain(word)).count() >= 2
+        || matches!(rest[..], [one] if ["it", "that", "this", "them", "again", "please", "not", "me", "everything", "now"].contains(&one.trim_end_matches(['.', '!', '?'])));
+    if our_word(&name) || shell_word(&name) || plugin_command(&name, "").is_some() {
+        return sentence;
+    }
+    !installed(&name) || (sentence && words.contains(&name.as_str()))
+}
+
 /// A plugin can't take the name of something you already use, like git or dir.
 fn name_problem(name: &str) -> Option<String> {
     let letters = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !(2..=20).contains(&name.len()) || !letters || name.starts_with('-') {
         return Some(format!("\"{}\" can't be a command: use 2 to 20 small letters, numbers and -", clean(name, 20)));
     }
-    let aliases = [
-        "ls", "dir", "cat", "cp", "copy", "mv", "move", "rm", "del", "erase", "rd", "rmdir", "md", "mkdir", "ren", "echo", "type", "man", "ps", "kill", "sleep", "sort", "tee", "where", "select", "start", "set", "history",
-        "wget", "curl", "iex", "iwr", "irm", "icm", "gc", "gci", "gm", "sc", "si", "sp", "sls", "ssh", "sudo", "if", "for", "foreach", "while", "function", "return", "param", "pushd", "popd", "chdir", "write", "compare", "diff", "export", "unset", "alias", "eval", "exec", "read", "trap", "test",
-        "py", "pip", "python", "npm", "node", "codexmode", "pythonmode", "upgrade", "fast", "source", "colour",
-    ];
-    let ours = crate::commands::COMMANDS.iter().chain(crate::python::COMMANDS).any(|(command, _, _)| *command == name);
-    let installed = !crate::os::WINDOWS && crate::os::find(name).is_some()
-        || std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| ["exe", "cmd", "bat", "com", "ps1"].iter().any(|end| dir.join(format!("{name}.{end}")).is_file())));
-    (ours || aliases.contains(&name) || installed).then(|| format!("\"{name}\" is a command already, so a plugin can't use that name"))
+    (our_word(name) || shell_word(name) || installed(name)).then(|| format!("\"{name}\" is a command already, so a plugin can't use that name"))
 }
 
 /// Is this really a project, plugin or extension? And the checks only that kind needs.

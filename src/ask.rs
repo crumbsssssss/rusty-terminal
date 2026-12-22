@@ -366,6 +366,11 @@ impl App {
         self.open_list(pick, question);
     }
 
+    /// A click on the effort or a model at the bottom right: that model's own list, whoever is in charge.
+    pub(crate) fn open_setting(&mut self, pick: Pick) {
+        if pick == Pick::Effort { self.open_picker(pick, None) } else { self.open_list(pick, None) }
+    }
+
     fn open_list(&mut self, pick: Pick, question: Option<String>) {
         let selected = match pick {
             Pick::Who => self.ai() as usize, // the one you picked last time

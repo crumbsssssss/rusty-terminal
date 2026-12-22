@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 
 use crate::App;
 use crate::ask::Ai;
-use crate::ui::{ACCENT, BLUE, Click, DIM, TEXT};
+use crate::ui::{ACCENT, BLUE, Click, DIM, TEXT, ai_colour};
 
 #[derive(Default)]
 pub(crate) struct Waiting {
@@ -45,16 +45,18 @@ impl Waiting {
         }
     }
 
-    /// The next ones to send together: the first ones for an AI that isn't busy.
+    /// The next ones to send together: all the ones for the first AI that isn't busy.
     fn take(&mut self, busy: &[Ai]) -> Option<(Ai, Vec<String>)> {
         let most = self.send?;
         let start = self.messages.iter().take(most).position(|(ai, _)| !busy.contains(ai))?;
         let who = self.messages[start].0;
-        let count = self.messages[start..].iter().take(most).take_while(|(ai, _)| *ai == who).count();
         if most == 1 {
             self.send = None;
+            return Some((who, vec![self.messages.remove(start).1]));
         }
-        Some((who, self.messages.drain(start..start + count).map(|(_, text)| text).collect()))
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.messages).into_iter().partition(|(ai, _)| *ai == who);
+        self.messages = later;
+        Some((who, now.into_iter().map(|(_, text)| text).collect()))
     }
 
     /// Who the first one is for.
@@ -69,7 +71,9 @@ impl Waiting {
             return Default::default();
         }
         let plural = if count == 1 { "message waits" } else { "messages wait" };
+        let mixed = self.messages.iter().any(|(ai, _)| *ai != self.messages[0].0); // for Claude and for Codex: say which
         let when = match busy {
+            Some(_) if mixed => "until they're done".into(),
             Some(ai) => format!("until {} is done", ai.name()),
             None => "for you (you stopped, or it went wrong)".into(),
         };
@@ -77,10 +81,11 @@ impl Waiting {
         for (i, (ai, text)) in self.messages.iter().take(SHOWN).enumerate() {
             clicks.push((lines.len(), "send now", Click::SendNow(i)));
             clicks.push((lines.len(), "remove", Click::Unsend(i)));
-            let other = if busy.is_some_and(|busy| busy != *ai) { format!("(to {}) ", ai.name()) } else { String::new() };
-            let mut text = format!("{other}{}", typed(text).split_whitespace().collect::<Vec<_>>().join(" "));
-            if Span::from(text.as_str()).width() > width.saturating_sub(26) {
-                while Span::from(text.as_str()).width() > width.saturating_sub(27) && text.pop().is_some() {}
+            let name = if mixed { format!("{:<8}", ai.name()) } else { String::new() };
+            let mut text = typed(text).split_whitespace().collect::<Vec<_>>().join(" ");
+            let room = width.saturating_sub(26 + name.len());
+            if Span::from(text.as_str()).width() > room {
+                while Span::from(text.as_str()).width() > room.saturating_sub(1) && text.pop().is_some() {}
                 text.push('…');
             }
             lines.push(Line::from(vec![
@@ -89,6 +94,7 @@ impl Waiting {
                 Span::from(" · ").fg(DIM),
                 Span::from("remove").fg(BLUE).underlined(),
                 Span::from("   "),
+                Span::from(name).fg(ai_colour(*ai)).bold(),
                 Span::from(text).fg(TEXT),
             ]));
         }
@@ -104,6 +110,24 @@ impl App {
     pub(crate) fn wait_in_line(&mut self, who: Ai, text: &str) {
         self.waiting_messages.messages.push((who, text.to_string()));
         self.scroll = 0; // so you see it
+    }
+
+    /// Who this line goes to if you press Enter now, because they're still working. Nobody: it's a command, or a new question.
+    pub(crate) fn listeners(&self, line: &str) -> Vec<Ai> {
+        let line = line.trim();
+        let who: Vec<Ai> = [Ai::Claude, Ai::Codex].into_iter().filter(|ai| self.works(*ai)).collect();
+        if self.running.is_some() || who.is_empty() || line.is_empty() {
+            Vec::new()
+        } else if self.mode.is_ai() {
+            // In claude and codex mode every line is for that AI (but these).
+            if self.works(self.ai()) && !["undo", "redo", "agents"].contains(&line) { vec![self.ai()] } else { Vec::new() }
+        } else if self.python && crate::python::is_code(line, &self.python_names) && !crate::python::sentence(line, &self.python_names) {
+            Vec::new()
+        } else if self.python && crate::python::sentence(line, &self.python_names) || crate::community::is_talk(line) {
+            who
+        } else {
+            Vec::new()
+        }
     }
 
     /// Sends waiting message `i` right away. The answer that is going on stops, like with Esc twice.
@@ -160,6 +184,37 @@ mod tests {
         line.answer_done(true);
         assert_eq!(line.take(&[Ai::Claude]), Some((Ai::Codex, vec!["three".into()])));
         assert!(line.is_empty());
+    }
+
+    #[test]
+    fn just_words_go_to_whoever_works() {
+        crate::codex::TEST_READY.set(true);
+        let mut app = App::new();
+        app.mode = crate::Mode::Rust;
+        assert!(app.listeners("cmon clankers").is_empty()); // nobody works: it's a command
+        (app.asking, app.asked) = (true, Ai::Claude);
+        for talk in ["cmon clankers", "no", "yes please", "make it blue", "run it again", "test it", "add a button to it", "why is it so slow?", "remove the old button", "what's the score", "help me with the loop", "explain how the loop works", "if you can, make it bigger", "hey, stop that", "5.5 is better", "clear the board first"] {
+            assert_eq!(app.listeners(talk), [Ai::Claude], "{talk}");
+        }
+        for command in ["", "ls", "dir", "run", "run 5", "run -- 5 more things", "add rand", "add serde --features derive", "git add the file", "cargo run", "cd my old folder", "theme dark", "clear", "help", "undo", "note use a map here", "ask why is it slow", "copy main.rs old.rs", ".\\game.exe please do", "$x", "Get-Date", "explain E0382"] {
+            assert!(app.listeners(command).is_empty(), "{command}");
+        }
+        app.python = true;
+        assert!(app.listeners("from math import pi").is_empty() && app.listeners("print(5)").is_empty() && app.listeners("x = 5").is_empty());
+        assert_eq!(app.listeners("not like that please"), [Ai::Claude]);
+        app.python = false;
+        // Both work: both get it, and you see which one it's for.
+        app.make_room(Ai::Codex);
+        app.asking = true;
+        assert_eq!(app.listeners("make it blue"), [Ai::Claude, Ai::Codex]);
+        for text in ["make it blue", "no"] {
+            app.listeners(text).into_iter().for_each(|who| app.wait_in_line(who, text));
+        }
+        let (lines, _) = app.waiting_messages.lines(Some(Ai::Claude), 60);
+        assert_eq!(lines[1].to_string(), "  4 messages wait until they're done");
+        assert_eq!([lines[2].to_string(), lines[3].to_string()], ["  send now · remove   Claude  make it blue", "  send now · remove   Codex   make it blue"]);
+        app.waiting_messages.answer_done(true);
+        assert_eq!(app.waiting_messages.take(&[Ai::Codex]), Some((Ai::Claude, vec!["make it blue".into(), "no".into()]))); // all of Claude's, together
     }
 
     #[test]

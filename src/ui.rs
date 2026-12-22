@@ -251,7 +251,7 @@ const SHIMMER: Color = Color::Rgb(245, 178, 150); // the lighter salmon that swe
 // Shown under the thinking line, one per question.
 const TIPS: [&str; 9] = [
     "Type agents and a task to put a few agents on it at the same time",
-    "You can send more messages now: they wait, and go when it's done",
+    "Just type to say more while it works: it gets that when it's done",
     "Press Esc twice to stop the answer",
     "You can run other commands while it works (in rust or python mode)",
     "Type usage to see your limits",
@@ -428,6 +428,7 @@ pub(crate) enum Click {
     QuestionRow(usize), // a choice on Claude's question card: send it to Claude
     ApprovalRow(usize), // Yes / Yes to all / No on Claude's change card
     Link(String), // a web link: open it in the browser
+    Setting(crate::ask::Pick), // the effort or a model at the bottom right: open its list
     Input,            // the input line: move the cursor there
     Run(String),      // a command: run it
     Command(String),  // a command that needs something from you: only type it
@@ -1076,13 +1077,39 @@ impl App {
         } else {
             spans.push(Span::from("  · Tab commands · ↑/↓ history").fg(DIM));
         }
-        frame.render_widget(Line::from(spans), mode);
+        let mut left = Line::from(spans);
         let name = Rect { width: self.mode.name().len() as u16 + 10, height: 1, ..mode }; // "  ▸▸ claude mode"
         self.clickable.push((name.intersection(mode), Click::Mode));
         // On the right, like Claude Code: "● high · Haiku 5.5" (○ low, ◐ medium, ● higher).
-        let (effort, model) = self.effort_and_model();
+        // You have both AIs: "● high · Haiku 5.5 · GPT-6-Luna", each in its own colour, if there's room.
         if any_ai() {
-            frame.render_widget(Line::from(vec![Span::from(effort).fg(TEXT), Span::from(model).fg(DIM)]).right_aligned(), mode);
+            let width = |parts: &[(String, crate::ask::Pick, Color)]| parts.iter().map(|(text, _, _)| Span::from(text.as_str()).width() + 3).sum::<usize>() - 1;
+            let mut parts = self.effort_and_models(self.can_pick_who() || self.both_work());
+            // A narrow window: the "Esc twice" hint makes room first, then the second model.
+            if left.width() + width(&parts) > mode.width as usize {
+                if self.both_work() && self.running.is_none() {
+                    left.spans.pop();
+                }
+                if left.width() + width(&parts) > mode.width as usize {
+                    parts = self.effort_and_models(false);
+                }
+            }
+            let mut x = mode.right().saturating_sub(width(&parts) as u16).max(mode.x);
+            let mut spans = Vec::new();
+            for (text, pick, colour) in parts {
+                if !spans.is_empty() {
+                    spans.push(Span::from(" · ").fg(DIM));
+                }
+                let wide = Span::from(text.as_str()).width() as u16;
+                self.clickable.push((Rect { x, width: wide, height: 1, ..mode }.intersection(mode), Click::Setting(pick)));
+                x += wide + 3;
+                spans.push(Span::from(text).fg(colour));
+            }
+            spans.push(Span::from("  "));
+            frame.render_widget(left, mode);
+            frame.render_widget(Line::from(spans).right_aligned(), mode);
+        } else {
+            frame.render_widget(left, mode);
         }
 
         // Codex is blue, not Claude's salmon: in codex mode, and while it answers or asks you something.
@@ -1099,33 +1126,18 @@ impl App {
         if agent.is_empty() { self.asked.name().into() } else { format!("Agent \"{agent}\"") }
     }
 
-    /// The two clickable parts at the bottom right: ("○ low", " · Haiku 5.5  ").
-    pub(crate) fn effort_and_model(&self) -> (String, String) {
-        let level = self.effort_name(self.answering());
+    /// What's at the bottom right, each part with the list a click opens: the effort, then one model or both.
+    fn effort_and_models(&self, both: bool) -> Vec<(String, crate::ask::Pick, Color)> {
+        use crate::ask::Pick;
+        let who = if both { vec![Ai::Claude, Ai::Codex] } else { vec![self.answering()] };
+        let level = self.effort_name(who[0]);
         let dot = match level.as_str() {
             "low" => "○",
             "medium" => "◐",
             _ => "●",
         };
-        (format!("{dot} {level}"), format!(" · {}  ", self.model_name(self.answering())))
-    }
-
-    /// What a click at (column, row) on a screen this big lands on, at the bottom right.
-    pub(crate) fn clicked(&self, column: u16, row: u16, width: u16, height: u16) -> Option<crate::ask::Pick> {
-        if row + 1 != height || self.picker.is_some() || !any_ai() {
-            return None;
-        }
-        let (effort, model) = self.effort_and_model();
-        let (effort, model) = (effort.chars().count() as u16, model.chars().count() as u16);
-        let start = width.saturating_sub(effort + model); // the text is right-aligned
-        let column = column.checked_sub(start)?;
-        if column < effort {
-            Some(crate::ask::Pick::Effort)
-        } else if column < effort + model - 2 {
-            Some(crate::ask::Pick::Model)
-        } else {
-            None
-        }
+        let models = who.iter().map(|ai| (self.model_name(*ai), if *ai == Ai::Claude { Pick::Model } else { Pick::ChatGpt }, if both { ai_colour(*ai) } else { DIM }));
+        std::iter::once((format!("{dot} {level}"), Pick::Effort, TEXT)).chain(models).collect()
     }
 }
 
@@ -1241,16 +1253,33 @@ mod tests {
     }
 
     #[test]
-    fn clicks_on_effort_and_model() {
+    fn shows_the_models_you_can_click() {
         use crate::ask::Pick;
-        let app = App::new();
-        let (effort, model) = app.effort_and_model();
-        let (e, m) = (effort.chars().count() as u16, model.chars().count() as u16);
-        let start = 100 - e - m;
-        assert_eq!(app.clicked(start, 29, 100, 30), Some(Pick::Effort));
-        assert_eq!(app.clicked(start + e + 3, 29, 100, 30), Some(Pick::Model));
-        assert_eq!(app.clicked(99, 29, 100, 30), None); // the empty space at the very end
-        assert_eq!(app.clicked(start, 10, 100, 30), None); // not on the bottom line
+        // The last line of the screen, and what a click on some text in it opens.
+        let look = |app: &mut App, wide: u16, text: &str| {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wide, 30)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let line: String = (0..wide).map(|x| terminal.backend().buffer()[(x, 29)].symbol().to_string()).collect();
+            let at = line.find(text).map(|byte| line[..byte].chars().count() as u16);
+            (line, at.and_then(|x| app.clickable.iter().find(|(area, _)| area.contains((x, 29).into())).map(|(_, click)| click.clone())))
+        };
+        let mut app = App::new();
+        app.mode = crate::Mode::Rust;
+        let claude = app.model_name(Ai::Claude);
+        assert_eq!(look(&mut app, 110, &claude).1, Some(Click::Setting(Pick::Model)));
+        crate::codex::TEST_READY.set(true);
+        let gpt = app.model_name(Ai::Codex);
+        assert_eq!(look(&mut app, 110, &claude).1, Some(Click::Setting(Pick::Model)));
+        let (line, click) = look(&mut app, 110, &gpt);
+        assert_eq!(click, Some(Click::Setting(Pick::ChatGpt)));
+        assert!(line.trim_end().ends_with(&format!(" · {claude} · {gpt}")), "{line}");
+        let level = app.effort_name(Ai::Claude);
+        assert_eq!(look(&mut app, 110, &level).1, Some(Click::Setting(Pick::Effort)));
+        assert!(!look(&mut app, 60, &gpt).0.contains(&gpt)); // no room: only the one you'd ask
+        // A click on Claude's model opens Claude's list, also when Codex is the one you picked last.
+        app.ai = Ai::Codex;
+        app.open_setting(Pick::Model);
+        assert_eq!(app.picker.unwrap().pick, Pick::Model);
     }
 
     // The colour of a cell as SVG wants it ("#rrggbb"), with `default` for the terminal's own colour.
@@ -1361,14 +1390,13 @@ mod tests {
         use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
         let mut app = crate::App::new();
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
-        let size = ratatui::layout::Size::new(100, 30);
         crate::codex::TEST_READY.set(true);
         for mode in [Mode::Python, Mode::Claude, Mode::Codex, Mode::Rust] {
             terminal.draw(|frame| app.draw(frame)).unwrap();
             let area = app.clickable.iter().find(|(_, click)| *click == Click::Mode).unwrap().0;
             let click = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: area.x + 6, row: area.y, modifiers: KeyModifiers::NONE };
-            app.mouse(click, size);
-            app.mouse(MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), ..click }, size);
+            app.mouse(click);
+            app.mouse(MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), ..click });
             assert_eq!(app.mode, mode);
         }
     }

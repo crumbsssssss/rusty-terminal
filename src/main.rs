@@ -503,7 +503,7 @@ impl App {
             let key = match event {
                 Event::Key(key) => key,
                 Event::Mouse(mouse) => {
-                    self.mouse(mouse, terminal.size()?);
+                    self.mouse(mouse);
                     continue;
                 }
                 Event::Resize(..) => {
@@ -637,7 +637,8 @@ impl App {
                 KeyCode::Down if !list.is_empty() => self.selected = (self.selected + 1).min(list.len() - 1),
                 KeyCode::Tab if self.input.is_empty() && self.running.is_none() && !self.mode.is_ai() => self.show_all = true,
                 // Fill in the picked command, unless it is already typed in full (then Enter runs it).
-                KeyCode::Tab | KeyCode::Enter if picked.is_some_and(|(name, _, _)| fills(name)) => {
+                // ("no" is an answer to an AI that works, not the start of notes.)
+                KeyCode::Tab | KeyCode::Enter if picked.is_some_and(|(name, _, _)| fills(name)) && !(key.code == KeyCode::Enter && ["no", "do"].contains(&typed.as_str()) && !self.listeners(&typed).is_empty()) => {
                     let (name, args, _) = picked.unwrap();
                     self.set_input(if args.is_empty() { name.to_string() } else { format!("{name} ") });
                 }
@@ -649,18 +650,15 @@ impl App {
                     self.history_pos += 1;
                     self.set_input(self.history.get(self.history_pos).cloned().unwrap_or_default());
                 }
-                // Still answering, and in its mode this is the next question: it waits in line. Enter on an empty box
-                // sends the first one now.
-                KeyCode::Enter if self.mode.is_ai() && self.works(self.ai()) && self.running.is_none() && !["undo", "redo", "agents"].contains(&self.input.trim()) => {
+                // Claude or Codex still works, and this isn't a command: it's for them, and waits in line.
+                KeyCode::Enter if !self.listeners(&self.input).is_empty() => {
                     let text = std::mem::take(&mut self.input);
                     self.cursor = 0;
-                    if text.trim().is_empty() {
-                        self.send_now(0);
-                    } else {
-                        self.history.push(text.clone());
-                        self.history_pos = self.history.len();
-                        self.mail_may_go();
-                        self.wait_in_line(self.ai(), text.trim());
+                    self.history.push(text.clone());
+                    self.history_pos = self.history.len();
+                    self.mail_may_go();
+                    for who in self.listeners(&text) {
+                        self.wait_in_line(who, text.trim());
                     }
                 }
                 KeyCode::Enter => {
@@ -818,7 +816,7 @@ impl App {
         self.list_area.is_some_and(|area| area.contains(ratatui::layout::Position { x: column, y: row }))
     }
 
-    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent, size: ratatui::layout::Size) {
+    fn mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) {
         use ratatui::crossterm::event::{MouseButton, MouseEventKind};
         let last = self.suggestions().len().saturating_sub(1);
         match mouse.kind {
@@ -852,9 +850,6 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) if self.drag.as_ref().is_some_and(|drag| drag.from != drag.to) => {}
             MouseEventKind::Up(MouseButton::Left) if self.drag.take().is_some() => {
-                if let Some(pick) = self.clicked(mouse.column, mouse.row, size.width, size.height) {
-                    return self.open_picker(pick, None);
-                }
                 let spot = ratatui::layout::Position { x: mouse.column, y: mouse.row };
                 let Some((area, click)) = self.clickable.iter().find(|(area, _)| area.contains(spot)).cloned() else { return };
                 use crate::ui::Click;
@@ -893,6 +888,8 @@ impl App {
                         }
                         self.picker_key(KeyCode::Enter);
                     }
+                    Click::Setting(pick) if self.picker.is_none() => self.open_setting(pick),
+                    Click::Setting(_) => {}
                     Click::Input => {
                         // "› " takes 2 columns, then each letter one; long input wraps onto more rows.
                         let (first_row, width) = self.input_wrap;

@@ -97,7 +97,7 @@ pub(crate) fn session(python: &Path) -> std::io::Result<crate::runner::Running> 
 }
 
 /// Is this line Python code, and not a command? `names` are the ones you made (x, after x = 5).
-fn is_code(line: &str, names: &[String]) -> bool {
+pub(crate) fn is_code(line: &str, names: &[String]) -> bool {
     let letter = |c: char| c.is_alphanumeric() || c == '_';
     let word = &line[..line.find(|c| !letter(c)).unwrap_or(line.len())];
     let after = &line[word.len()..]; // right behind the word, with its spaces
@@ -131,6 +131,13 @@ fn is_code(line: &str, names: &[String]) -> bool {
         || dotted
         || (word == "del" && names.iter().any(|name| rest.starts_with(name.as_str())))
         || (yours && !command && (rest.is_empty() || sum))
+}
+
+/// "not like that please" starts like Python, but it's three or more normal words: that's for the AI that is working.
+pub(crate) fn sentence(line: &str, names: &[String]) -> bool {
+    let words: Vec<&str> = line.split_whitespace().map(|word| word.trim_end_matches([',', '.', '?', '!'])).collect();
+    let python = |word: &str| ["import", "from", "del", "assert"].contains(&word) || names.iter().any(|name| name == word);
+    words.len() >= 3 && is_code(line, names) && !words.iter().any(|word| python(word)) && words.iter().all(|word| !word.is_empty() && word.chars().all(|c| c.is_alphabetic() || c == '\''))
 }
 
 pub(crate) const MISSING: &str = if WINDOWS {

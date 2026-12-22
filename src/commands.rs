@@ -112,6 +112,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("undo", "", "Take back what Claude or Codex changed in your files"),
     ("redo", "", "Make that change again after undo"),
     ("why", "", "Explains your last error simply, without fixing it for you"),
+    ("agents", "TASK", "A few agents work on it together; alone it shows what they said"),
     ("newchat", "", "Start a new chat (it forgets the old one)"),
     ("ultracode", "on/off", "Turn Ultracode on or off"),
     ("fastmode", "on/off", "Turn fast mode on or off"),
@@ -241,7 +242,7 @@ pub(crate) fn clickable(python: bool) -> Vec<&'static Listed> {
 /// These also work without the word after them.
 const WORD_OPTIONAL: [&str; 3] = ["run", "theme", "color"];
 /// A click only types these: publishing can't be taken back, git can do anything, and the rest needs your own words.
-const ONLY_TYPED: [&str; 8] = ["cargo publish", "cargo yank", "cargo owner", "git", "ask", "askclaude", "askcodex", "note"];
+const ONLY_TYPED: [&str; 9] = ["agents", "cargo publish", "cargo yank", "cargo owner", "git", "ask", "askclaude", "askcodex", "note"];
 
 /// What a click on `text` does when that is a command: run it, or only type it when you have to add something.
 /// `again`: you ran exactly this before, so it runs with its own words too.
@@ -341,6 +342,7 @@ pub(crate) const HELP: &[&str] = &[
     "  ask QUESTION      ask Claude or ChatGPT; it sees your screen, files and notes",
     "  askclaude  askcodex   the same, but you choose who answers",
     "  why               explains your last error in simple words (you fix it)",
+    "  agents TASK       a few agents work on it together; agents alone shows what they said",
     "  undo  redo        take back what the AI changed in your files, or change it again",
     "  newchat           start a new chat (it forgets the old one)",
     "  usage             how much of your limits you used",
@@ -391,6 +393,7 @@ pub(crate) enum Action {
     Share,
     GitHub,
     Why,
+    Agents,
     /// undo (true) / redo (false): what the AIs changed in your files.
     Undo(bool),
     Guide,
@@ -467,6 +470,8 @@ pub(crate) fn parse(input: &str) -> Action {
         "usage" => return Action::Limits,
         "newchat" => return Action::NewChat,
         "why" => return Action::Why,
+        "agents" | "agent" if arg.is_empty() => return Action::Agents,
+        "agents" | "agent" => return Action::Ask(None, format!("{arg}\n\n{}", crate::agents::USE_AGENTS)),
         "undo" => return Action::Undo(true),
         "redo" => return Action::Undo(false),
         "guide" => return Action::Guide,
@@ -582,7 +587,7 @@ const CLAUDE_COMMANDS: &[&str] = &["claude", "claudemode", "remote", "askclaude"
 /// Commands that need Codex.
 const CODEX_COMMANDS: &[&str] = &["codex", "askcodex"];
 /// Commands that need one of them.
-const AI_COMMANDS: &[&str] = &["ask", "model", "effort", "usage", "why", "undo", "redo", "newchat", "fastmode"];
+const AI_COMMANDS: &[&str] = &["ask", "model", "effort", "usage", "why", "agents", "undo", "redo", "newchat", "fastmode"];
 
 /// Should this command be shown? (Claude's only with Claude, ChatGPT's only with Codex.)
 pub(crate) fn shown(name: &str) -> bool {
@@ -653,7 +658,12 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 47] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 48] = [
+    ("2.3.0", &[
+        "agents TASK: Claude or Codex puts a few agents on it at the same time. You see what each one is doing",
+        "You see what the AI and its agents say to each other. agents alone (or a click) shows all of it",
+        "When an agent wants to change a file, the card says which agent it is",
+    ]),
     ("2.2.1", &["One effort list for Claude and ChatGPT: the separate ChatGPT effort is gone"]),
     ("2.2.0", &[
         "Velora works on Linux and macOS too, not only on Windows",
@@ -771,6 +781,7 @@ impl App {
             Action::Scan(file) => self.scan_file(Path::new(&file)),
             // why: a fixed question about the error on screen (it sees the last 100 lines).
             Action::Why => self.ask_either(WHY),
+            Action::Agents => self.show_agents(),
             Action::Undo(back) => self.undo(back),
             Action::Guide => self.guide(),
             Action::Changelog => {

@@ -15,6 +15,7 @@ const PAGE_LINES: usize = 8;
 pub(crate) struct Approval {
     pub(crate) id: String,
     pub(crate) call: String, // which tool call it is about: its result comes with the same id
+    pub(crate) who: String, // the agent that asks; empty: the AI itself
     pub(crate) tool: String,
     pub(crate) input: Value,
     pub(crate) selected: usize,

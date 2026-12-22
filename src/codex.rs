@@ -168,6 +168,7 @@ pub(crate) struct Turn {
     folder: String,
     resuming: bool, // carrying on an old chat; if it is gone, a new one starts
     id: String,     // Codex's name for this answer, once it has started
+    chat: String,   // the chat it is in: its agents have others
     tokens: u64,
     changes: Vec<(String, Value)>, // the file changes it announced, by their id, for the Yes/No card
     pub(crate) done: bool,  // it answered, or said what went wrong
@@ -243,6 +244,7 @@ impl App {
             folder: folder.display().to_string(),
             resuming: chat_path().exists(),
             id: String::new(),
+            chat: String::new(),
             tokens: 0,
             changes: Vec::new(),
             done: false,
@@ -283,8 +285,15 @@ impl App {
     /// Handles one line from `codex app-server`.
     pub(crate) fn codex_stream(&mut self, line: &str) {
         let Ok(json) = serde_json::from_str::<Value>(line) else { return };
-        let Some(turn) = &mut self.turn else { return };
         let params = &json["params"];
+        // An agent has a chat of its own: nothing in there is the answer, or ends it.
+        let chat = params["threadId"].as_str().unwrap_or("");
+        let main = self.turn.as_ref().is_none_or(|turn| turn.chat.is_empty() || chat.is_empty() || turn.chat == chat);
+        if !main && self.codex_agent_chat(chat, json["method"].as_str().unwrap_or(""), params) {
+            return;
+        }
+        let who = self.agents.name(chat).unwrap_or("").to_string();
+        let Some(turn) = &mut self.turn else { return };
         let Some(method) = json["method"].as_str() else {
             // An answer to something Velora sent.
             match json["id"].as_u64() {
@@ -296,6 +305,7 @@ impl App {
                 Some(2) if json["result"].is_object() => {
                     let chat = json["result"]["thread"]["id"].as_str().unwrap_or("");
                     let _ = std::fs::write(chat_path(), chat);
+                    turn.chat = chat.into();
                     let message = turn.ask(chat);
                     self.tell_codex(message);
                 }
@@ -331,6 +341,9 @@ impl App {
                 self.tokens.next_message();
                 self.answer_open = false; // a new message starts on a new line
             }
+            "item/started" | "item/completed" if ["collabAgentToolCall", "subAgentActivity"].iter().any(|kind| params["item"]["type"] == *kind) => {
+                self.codex_agents(&params["item"], method == "item/completed");
+            }
             "turn/started" => turn.id = params["turn"]["id"].as_str().unwrap_or("").into(),
             // Opening an old chat reports its old numbers too, so only this answer's count.
             "thread/tokenUsage/updated" if params["turnId"] == turn.id.as_str() => {
@@ -349,11 +362,11 @@ impl App {
             }
             "item/fileChange/requestApproval" => {
                 let changes = turn.changes.iter().find(|(id, _)| params["itemId"] == id.as_str()).map(|(_, changes)| changes.clone()).unwrap_or_default();
-                self.ask_permission(crate::approve::Approval { id: json["id"].to_string(), tool: "FileChange".into(), input: json!({"changes": changes}), ..Default::default() });
+                self.ask_permission(crate::approve::Approval { id: json["id"].to_string(), who, tool: "FileChange".into(), input: json!({"changes": changes}), ..Default::default() });
             }
             "item/commandExecution/requestApproval" => {
                 let input = json!({"command": params["command"], "description": params["reason"]});
-                self.ask_permission(crate::approve::Approval { id: json["id"].to_string(), call: params["itemId"].as_str().unwrap_or("").into(), tool: "PowerShell".into(), input, ..Default::default() });
+                self.ask_permission(crate::approve::Approval { id: json["id"].to_string(), who, call: params["itemId"].as_str().unwrap_or("").into(), tool: "PowerShell".into(), input, ..Default::default() });
             }
             // Codex wants something Velora has no card for: say so, so it goes on without it.
             _ if json["id"] != Value::Null => {
@@ -388,6 +401,7 @@ impl App {
         self.answer_end = self.lines.len();
         self.allow_changes = false;
         self.approvals_waiting.clear();
+        self.agents = Default::default();
         self.asking = true; // ui.rs shows the "* Thinking…" line until the answer is done
         self.answer_open = false;
         self.tokens = TokenCount::default();
@@ -396,14 +410,14 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn app() -> App {
+    pub(crate) fn app() -> App {
         let mut app = App::new();
         app.lines.clear();
         app.asked = Ai::Codex;
-        app.turn = Some(Turn { prompt: "hi".into(), model: models()[0].clone(), effort: "low".into(), folder: "C:\\x".into(), resuming: false, id: "t1".into(), tokens: 0, changes: Vec::new(), done: false, log: String::new() });
+        app.turn = Some(Turn { prompt: "hi".into(), model: models()[0].clone(), effort: "low".into(), folder: "C:\\x".into(), resuming: false, id: "t1".into(), chat: String::new(), tokens: 0, changes: Vec::new(), done: false, log: String::new() });
         app
     }
 

@@ -14,6 +14,7 @@ mod os;
 mod runner;
 mod scan;
 mod select;
+mod agents;
 mod approve;
 mod plan;
 mod python;
@@ -115,6 +116,7 @@ struct App {
     question: Option<question::Card>, // Claude's or Codex's question card, while it is open
     approval: Option<approve::Approval>, // Claude wants to change a file: the Yes/No card
     approvals_waiting: Vec<approve::Approval>, // it asked more at once: these come after
+    agents: agents::Agents, // the helper agents of the answer, and what they said
     undo: undo::Undo, // what the AIs changed in your files
     question_waiting: Option<question::Card>, // its question came while you were typing
     ai_running: Option<Running>, // Claude or Codex; `running` is your own command, next to it
@@ -216,6 +218,7 @@ impl App {
             limits: None,
             answer_open: false,
             waiting_messages: Default::default(),
+            agents: Default::default(),
             run_next: None,
         };
         // The first time, a short guide; after that a one-line welcome.
@@ -329,6 +332,7 @@ impl App {
         let Some(code) = exit_code else { return };
         self.ai_running = None;
         self.asking = false;
+        self.agents.all_stop();
         self.waiting_messages.answer_done(code == 0);
         // What the answer used: tokens, money, and how full your limits are now.
         let mut time = format!("* Worked for {:.1}s", self.ai_started.elapsed().as_secs_f32());
@@ -616,7 +620,7 @@ impl App {
                 }
                 // Still answering, and in its mode this is the next question: it waits in line. Enter on an empty box
                 // sends the first one now.
-                KeyCode::Enter if self.asking && self.mode.is_ai() && self.running.is_none() && !["undo", "redo"].contains(&self.input.trim()) => {
+                KeyCode::Enter if self.asking && self.mode.is_ai() && self.running.is_none() && !["undo", "redo", "agents"].contains(&self.input.trim()) => {
                     let text = std::mem::take(&mut self.input);
                     self.cursor = 0;
                     if text.trim().is_empty() {
@@ -647,8 +651,8 @@ impl App {
                         }
                         continue;
                     }
-                    // In claude and codex mode every line is a question (but undo and redo); in rust and python mode it's a command.
-                    let question = self.mode.is_ai() && !["undo", "redo"].contains(&line.trim());
+                    // In claude and codex mode every line is a question (but undo, redo and agents); in rust and python mode it's a command.
+                    let question = self.mode.is_ai() && !["undo", "redo", "agents"].contains(&line.trim());
                     self.start_line(&line, question);
                     let action = if question { commands::Action::Ask(None, line.trim().to_string()) } else { self.read(&line) };
                     if self.handle(action, terminal)? {

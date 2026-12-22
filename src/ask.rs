@@ -52,7 +52,8 @@ pub(crate) const EFFORTS: [(&str, &str); 5] = [
 /// The first words Claude gets with every question.
 const INSTRUCTION: &str = "You help a Rust beginner inside their Rust terminal. Look at the screen and their files, \
      point out the issues simply, and help them fix them step by step without writing whole programs for them unless asked. \
-     If they ask you to make or change a project, you may create and edit files: they approve each change.";
+     If they ask you to make or change a project, you may create and edit files: they approve each change. \
+     If they ask for agents or subagents, start them: they see what you and the agents say to each other.";
 
 /// Where the chosen model and effort are saved, e.g. C:\Users\you\.velora\settings.txt.
 pub(crate) fn settings_path() -> PathBuf {
@@ -607,6 +608,7 @@ impl App {
             return self.ask_permission(crate::approve::Approval {
                 id: json["request_id"].as_str().unwrap_or("").into(),
                 call: request["tool_use_id"].as_str().unwrap_or("").into(),
+                who: self.agents.name(request["agent_id"].as_str().unwrap_or("")).unwrap_or("").into(),
                 tool: request["tool_name"].as_str().unwrap_or("").into(),
                 input: request["input"].clone(),
                 ..Default::default()
@@ -617,8 +619,10 @@ impl App {
             let results = json["message"]["content"].as_array().into_iter().flatten().filter_map(|part| part["tool_use_id"].as_str());
             results.for_each(|call| self.undo.command_done(call));
         }
-        // The answer is done: close Claude's input so it ends.
+        self.claude_agents(&json);
+        // The answer is done: close Claude's input so it ends. Not while its agents work: they report back first.
         if json["type"] == "result"
+            && (json["is_error"] == true || !self.agents.working())
             && let Some(running) = &mut self.ai_running
         {
             running.close_input();
@@ -648,7 +652,9 @@ impl App {
                 let saved = std::fs::read_to_string(chat_cost_path()).unwrap_or_default();
                 let usd = new_cost(&saved, chat.trim(), total);
                 let _ = std::fs::write(chat_cost_path(), format!("{} {total}", chat.trim()));
-                self.cost = Some((tokens, usd));
+                // With agents an answer can come in parts, each with its own cost.
+                let (before, spent) = self.cost.unwrap_or((0, Some(0.0)));
+                self.cost = Some((before + tokens, spent.zip(usd).map(|(a, b)| a + b)));
                 self.spent.0 += tokens;
                 self.spent.1 += usd.unwrap_or(0.0);
             }

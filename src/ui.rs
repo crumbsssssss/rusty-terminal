@@ -207,7 +207,8 @@ pub(crate) fn selection_colour(theme: Option<&str>) {
 const SPINNER: [char; 10] = ['·', '✢', '*', '✶', '✻', '✽', '✻', '✶', '*', '✢'];
 const SHIMMER: Color = Color::Rgb(245, 178, 150); // the lighter salmon that sweeps across the verb
 // Shown under the thinking line, one per question.
-const TIPS: [&str; 8] = [
+const TIPS: [&str; 9] = [
+    "Type agents and a task to put a few agents on it at the same time",
     "You can send more messages now: they wait, and go when it's done",
     "Press Esc twice to stop the answer",
     "You can run other commands while it works (in rust or python mode)",
@@ -255,7 +256,7 @@ pub(crate) fn money(usd: f64) -> String {
 }
 
 // A token count the way Claude Code shows it: 340, or 1.2k from a thousand up.
-fn short_number(n: u64) -> String {
+pub(crate) fn short_number(n: u64) -> String {
     if n < 1000 { n.to_string() } else { format!("{:.1}k", n as f64 / 1000.0) }
 }
 
@@ -633,6 +634,9 @@ impl App {
             if text.starts_with("  ↑ Velora v") {
                 click_rows.push((rows.len(), Click::Update));
             }
+            if text.starts_with("◆ ") {
+                click_rows.push((rows.len(), Click::Run("agents".into())));
+            }
             if text.starts_with("  ← Changed ") {
                 click_rows.push((rows.len(), Click::Undo));
             }
@@ -739,6 +743,9 @@ impl App {
             rows.push(Line::from(format!("  └  Tip: {}", TIPS[self.history.len() % TIPS.len()])).fg(DIM));
         }
 
+        if self.asking {
+            rows.extend(self.agents.lines(width));
+        }
         let (waiting, clicks) = self.waiting_messages.lines(self.asking.then_some(self.asked), width);
         words.extend(clicks.into_iter().map(|(i, word, click)| (rows.len() + i..rows.len() + i + 1, word.to_string(), click)));
         rows.extend(waiting);
@@ -930,7 +937,7 @@ impl App {
             let block = ratatui::widgets::Block::bordered()
                 .border_type(ratatui::widgets::BorderType::Rounded)
                 .border_style(Style::new().fg(DIM))
-                .title(Span::from(format!(" {} wants to make a change ", self.asked.name())).fg(ACCENT).bold());
+                .title(Span::from(format!(" {} wants to make a change ", self.who_asks())).fg(ACCENT).bold());
             frame.render_widget(ratatui::widgets::Clear, card);
             frame.render_widget(Paragraph::new(lines).block(block), card);
         }
@@ -994,7 +1001,7 @@ impl App {
             .fg(DIM),
         ];
         if self.approval.is_some() {
-            spans.push(Span::from(format!("  · {} wants to make a change", self.asked.name())).fg(ACCENT));
+            spans.push(Span::from(format!("  · {} wants to make a change", self.who_asks())).fg(ACCENT));
         } else if self.question.is_some() {
             spans.push(Span::from(format!("  · {} is asking you something", self.asked.name())).fg(ACCENT));
         } else if self.picker.is_some() {
@@ -1036,6 +1043,12 @@ impl App {
             codex_blue(frame);
         }
         paint(&self.theme, frame);
+    }
+
+    /// Who wants to make a change: the AI, or one of its agents.
+    fn who_asks(&self) -> String {
+        let agent = self.approval.as_ref().map_or("", |approval| approval.who.as_str());
+        if agent.is_empty() { self.asked.name().into() } else { format!("Agent \"{agent}\"") }
     }
 
     /// The two clickable parts at the bottom right: ("○ low", " · Haiku 5.5  ").

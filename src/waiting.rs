@@ -17,6 +17,11 @@ pub(crate) struct Waiting {
 /// Only this many are shown; the rest is counted.
 const SHOWN: usize = 5;
 
+/// What you typed, without what `agents` adds to it.
+fn typed(text: &str) -> &str {
+    text.strip_suffix(crate::agents::USE_AGENTS).unwrap_or(text).trim_end()
+}
+
 impl Waiting {
     pub(crate) fn is_empty(&self) -> bool {
         self.messages.is_empty()
@@ -64,7 +69,7 @@ impl Waiting {
             clicks.push((lines.len(), "send now", Click::SendNow(i)));
             clicks.push((lines.len(), "remove", Click::Unsend(i)));
             let other = if busy.is_some_and(|busy| busy != *ai) { format!("(to {}) ", ai.name()) } else { String::new() };
-            let mut text = format!("{other}{}", text.split_whitespace().collect::<Vec<_>>().join(" "));
+            let mut text = format!("{other}{}", typed(text).split_whitespace().collect::<Vec<_>>().join(" "));
             if Span::from(text.as_str()).width() > width.saturating_sub(26) {
                 while Span::from(text.as_str()).width() > width.saturating_sub(27) && text.pop().is_some() {}
                 text.push('…');
@@ -113,7 +118,7 @@ impl App {
         }
         if let Some((who, messages)) = self.waiting_messages.take() {
             self.scroll = 0;
-            messages.iter().for_each(|text| self.say(&format!("> {text}"), Color::Gray));
+            messages.iter().for_each(|text| self.say(&format!("> {}", typed(text)), Color::Gray));
             self.ask_who(who, &messages.join("\n\n"));
         }
     }

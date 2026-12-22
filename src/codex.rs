@@ -49,17 +49,6 @@ pub(crate) fn models() -> Vec<Model> {
     FOUND.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, models)| models.clone()).unwrap_or_default()
 }
 
-/// The efforts of a ChatGPT model, and a few words about each: ours, as Codex's own are long.
-pub(crate) fn efforts(id: &str) -> Vec<(String, String)> {
-    let models = models();
-    let levels = models.iter().find(|m| m.id == id).or(models.first()).map(|m| m.efforts.clone()).unwrap_or_default();
-    if levels.is_empty() {
-        return vec![("auto".into(), "this model picks it itself".into())];
-    }
-    let about = |level: &str| EFFORTS.iter().find(|(name, _)| *name == level).map_or("", |(_, about)| about).to_string();
-    levels.into_iter().map(|level| (level.clone(), about(&level))).collect()
-}
-
 /// Where codex is: on the PATH, or in one of the places its installers use.
 pub(crate) fn program() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
@@ -227,13 +216,10 @@ impl App {
         models.iter().find(|m| m.id == self.gpt).or(models.first()).cloned()
     }
 
-    /// The effort Codex gets: the one you picked for ChatGPT, or else Claude's, as far as the model has it.
+    /// The effort Codex gets: the one you picked, or the closest one its model has.
     pub(crate) fn gpt_effort(&self) -> String {
         let efforts = self.gpt_model().map(|model| model.efforts).unwrap_or_default();
-        if efforts.contains(&self.gpt_effort) {
-            return self.gpt_effort.clone();
-        }
-        fitting_effort(&efforts, EFFORTS.iter().position(|(level, _)| *level == self.gpt_effort).unwrap_or(self.effort))
+        fitting_effort(&efforts, self.effort)
     }
 
     /// Asks Codex in the background; its answer streams into the output, like Claude's.

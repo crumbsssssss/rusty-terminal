@@ -132,7 +132,6 @@ struct App {
     ai: ask::Ai,         // who ask goes to in rust mode
     asked: ask::Ai,      // who is answering now (or answered last)
     gpt: String,         // the ChatGPT model you picked
-    gpt_effort: String,  // and its effort ("" until you pick one: then it follows Claude's)
     turn: Option<codex::Turn>, // the question Codex is answering
     allow_changes: bool, // "Yes, and allow all changes" was picked for this answer
     input_wrap: (usize, usize), // the input's first shown row and letters per row (set while drawing)
@@ -155,7 +154,7 @@ impl App {
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
             .unwrap_or_else(|_| "rustc not found".to_string());
         let (model, effort) = load_settings(&settings_path());
-        let (ai, gpt, gpt_effort) = ask::load_ai();
+        let (ai, gpt) = ask::load_ai();
         let mut app = App {
             lines: Vec::new(),
             input: String::new(),
@@ -206,7 +205,6 @@ impl App {
             ai,
             asked: ai,
             gpt,
-            gpt_effort,
             turn: None,
             allow_changes: false,
             input_wrap: (0, 1),

@@ -653,7 +653,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 46] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 47] = [
+    ("2.2.1", &["One effort list for Claude and ChatGPT: the separate ChatGPT effort is gone"]),
     ("2.2.0", &[
         "Velora works on Linux and macOS too, not only on Windows",
         "downloads: a page with Velora for Windows, Linux and macOS, for when you change to another system",

@@ -554,7 +554,7 @@ impl App {
         let list = self.suggestions();
         let list_height = list.len().min(LIST_ROWS);
         // The model/effort picker: a title row and one row per choice.
-        let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows(&self.gpt).len() + 1);
+        let picker_height = self.picker.as_ref().map_or(0, |picker| picker.pick.rows().len() + 1);
         // Claude's question card: borders, the question, a gap, each choice (and its words), "something else", hints.
         // Claude's change card: borders, what, where, gap, the change, gap, question, 3 choices, gap, hints.
         let change = self.approval.as_mut().map(|a| a.show_page(frame.area().width.saturating_sub(6).max(10) as usize)).unwrap_or_default();
@@ -826,16 +826,15 @@ impl App {
 
         // The picker, in the same colours as the command list (and Claude Code's /model list).
         if let Some(picker) = &self.picker {
-            let step = if picker.question.is_some() && picker.pick != Pick::Who { if matches!(picker.pick, Pick::Effort | Pick::ChatGptEffort) { " (2 of 2)" } else { " (1 of 2)" } } else { "" };
+            let step = if picker.question.is_some() && picker.pick != Pick::Who { if picker.pick == Pick::Effort { " (2 of 2)" } else { " (1 of 2)" } } else { "" };
             let title = match picker.pick {
                 Pick::Who => "Who should answer?",
                 Pick::Model => "Pick a Claude model",
                 Pick::OtherModel => "Pick an older Claude model",
                 Pick::ChatGpt => "Pick a ChatGPT model",
-                Pick::Effort => "Pick how hard Claude thinks",
-                Pick::ChatGptEffort => "Pick how hard ChatGPT thinks",
+                Pick::Effort => "Pick how hard it thinks",
             };
-            let choices = picker.pick.rows(&self.gpt);
+            let choices = picker.pick.rows();
             let mut lines = vec![Line::from(vec![Span::from(format!("  {title}")).fg(TEXT).bold(), Span::from(step).fg(DIM)])];
             for (i, (name, about)) in choices.iter().enumerate() {
                 let row = Rect { y: popup.y + 1 + i as u16, height: 1, ..popup };
@@ -843,7 +842,7 @@ impl App {
                 self.clickable.push((row, Click::PickerRow(i)));
                 let picked = i == picker.selected;
                 let locked = crate::plan::locked(name); // grey: this plan can't use it
-                let about = if matches!(picker.pick, Pick::Effort | Pick::ChatGptEffort) { about.as_str() } else { "" }; // a model is just its name
+                let about = if picker.pick == Pick::Effort { about.as_str() } else { "" }; // a model is just its name
                 let color = |normal| if locked { GREY } else if picked { BLUE } else { normal };
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),

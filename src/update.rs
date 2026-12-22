@@ -136,7 +136,7 @@ pub(crate) fn run(theme: &str, release: &Release, demo: bool) -> io::Result<bool
     let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
     let size = 3 * height as usize;
     let columns = size.div_ceil(width as usize) as u16 + 1;
-    let picture = crate::logo::sixel(theme, size, 0);
+    let picture = crate::logo::sixel(&crate::logo::pixels(theme, size), size, 0);
     let mut terminal = ratatui::init();
     let result = pages(&mut terminal, &picture, columns, release, demo);
     ratatui::restore();

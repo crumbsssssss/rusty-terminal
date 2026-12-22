@@ -34,24 +34,94 @@ pub(crate) const HELP: &[&str] = &[
     "  install           get everything in requirements.txt",
     "  packages          show what this project has",
     "Python itself:",
+    "  print(\"Hello\")    type any line of Python and it runs; names you make stay",
+    "  Tab               see every word of Python; type a letter or two to find one",
     "  version           show your Python version",
     "  python  pip       run them with this project's packages",
     "  rust              go to rust mode (Shift+Tab goes round)",
 ];
 
-/// Which Python this computer has, once it was found.
-static FOUND: Mutex<Option<&'static str>> = Mutex::new(None);
+/// Which Python this computer has and its version ("Python 3.13.14"), once it was found.
+static FOUND: Mutex<Option<(&'static str, &'static str)>> = Mutex::new(None);
 
-/// "python" or "py". Windows has a fake python that only opens the Store, so ask for the version.
-pub(crate) fn program() -> Option<&'static str> {
+/// Looks for Python: `python` or `py`, or else in the folders its installer uses (when it isn't on
+/// the PATH). Windows has a fake python that only opens the Store, so each one has to say its version.
+fn find() -> Option<(&'static str, &'static str)> {
     let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
     if found.is_none() {
-        *found = ["python", "py"].into_iter().find(|name| {
-            let out = Command::new(name).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output();
-            out.is_ok_and(|out| out.stdout.starts_with(b"Python 3"))
+        let usual = [("LOCALAPPDATA", r"Programs\Python"), ("LOCALAPPDATA", "Python"), ("ProgramFiles", ""), ("SystemDrive", r"\")];
+        let folders = usual.iter().filter_map(|(start, rest)| Some(format!(r"{}\{rest}", std::env::var(start).ok()?)));
+        let mut inside: Vec<PathBuf> = folders.flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten()).map(|entry| entry.path()).collect();
+        inside.retain(|path| path.file_name().is_some_and(|name| ["python3", "bin"].iter().any(|start| name.to_string_lossy().to_lowercase().starts_with(start))));
+        inside.sort_by_key(|path| std::cmp::Reverse(path.to_string_lossy().len())); // Python313 before Python39
+        let usual = inside.into_iter().map(|path| path.join("python.exe")).filter(|path| path.exists()).map(|path| path.display().to_string());
+        *found = ["python".to_string(), "py".to_string()].into_iter().chain(usual).find_map(|name| {
+            let out = Command::new(&name).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+            let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            // Found once and kept until Velora closes, so these two can stay forever.
+            version.starts_with("Python 3").then(|| (&*Box::leak(name.into_boxed_str()), &*Box::leak(version.into_boxed_str())))
         });
     }
     *found
+}
+
+pub(crate) fn program() -> Option<&'static str> {
+    find().map(|(program, _)| program)
+}
+
+/// "Python 3.13.14", or None when it isn't here.
+pub(crate) fn version() -> Option<&'static str> {
+    find().map(|(_, version)| version)
+}
+
+/// The Python for this folder: the project's own, with its packages, or the computer's.
+pub(crate) fn for_folder(folder: &Path) -> Option<PathBuf> {
+    let own = folder.join(r".venv\Scripts\python.exe");
+    if own.exists() { Some(own) } else { program().map(PathBuf::from) }
+}
+
+/// Starts the Python that runs the lines you type (python_session.py).
+pub(crate) fn session(python: &Path) -> std::io::Result<crate::runner::Running> {
+    let mut command = Command::new(python);
+    command.args(["-u", "-c", include_str!("python_session.py")]).env("PYTHONUTF8", "1");
+    crate::runner::spawn_session(command)
+}
+
+/// Is this line Python code, and not a command? `names` are the ones you made (x, after x = 5).
+fn is_code(line: &str, names: &[String]) -> bool {
+    let letter = |c: char| c.is_alphanumeric() || c == '_';
+    let word = &line[..line.find(|c| !letter(c)).unwrap_or(line.len())];
+    let after = &line[word.len()..]; // right behind the word, with its spaces
+    let rest = after.trim_start();
+    if word.is_empty() || word.starts_with(|c: char| c.is_ascii_digit()) {
+        // "text", 5 + 5, [1, 2], (1), {}, @name, # note, -5
+        return line.starts_with(|c: char| c.is_ascii_digit() || "\"'([{@#~".contains(c)) || (line.starts_with('-') && line[1..].starts_with(|c: char| c.is_ascii_digit() || c == '('));
+    }
+    let yours = names.iter().any(|name| name == word);
+    let function = crate::python_words::WORDS.iter().any(|(name, _, _)| name.strip_suffix('(') == Some(word));
+    let command = crate::commands::list(true).iter().any(|(name, _, _)| *name == word && !crate::python_words::WORDS.iter().any(|(own, _, _)| own == name));
+    let keywords = [
+        "for", "while", "if", "elif", "else", "def", "return", "class", "import", "from", "with", "try", "except", "finally", "raise", "assert", "break", "continue", "pass", "lambda", "global", "nonlocal", "yield", "async",
+        "await", "not", "True", "False", "None", "print",
+    ];
+    // f"text", r'text'
+    let text = ["f", "r", "b", "rb", "br", "fr", "rf", "u"].contains(&word.to_lowercase().as_str()) && after.starts_with(['"', '\'']);
+    let assigned = {
+        // x = 5, x += 1, x: int = 5, a, b = 1, 2, x.y = 1, x[0] = 1
+        let before = rest.split('=').next().unwrap_or("");
+        rest.contains('=') && before.chars().all(|c| letter(c) || " ,.+-*/%&|^:<>!".contains(c)) && (before.is_empty() || !before.starts_with(letter)) && !before.starts_with(['-', '/']) | (rest.starts_with("-=") || rest.starts_with("/=") || rest.starts_with("//="))
+    };
+    let dotted = after.starts_with('.') && after[1..].starts_with(|c: char| c.is_alphabetic() || c == '_') && (yours || after.contains('('));
+    // x + 1, x in y: only for your own names, as `git - x` is something else.
+    let sum = ["+ ", "- ", "* ", "/ ", "% ", "** ", "// ", "< ", "> ", "<= ", ">= ", "== ", "!= ", "& ", "| ", "^ ", "in ", "not ", "is ", "and ", "or ", "if ", ", "].iter().any(|sign| rest.starts_with(sign));
+    keywords.contains(&word)
+        || text
+        || after.starts_with(['(', '['])
+        || (rest.starts_with('(') && (function || yours))
+        || assigned
+        || dotted
+        || (word == "del" && names.iter().any(|name| rest.starts_with(name.as_str())))
+        || (yours && !command && (rest.is_empty() || sum))
 }
 
 pub(crate) const MISSING: &str = "Python isn't on this computer. Get it from https://www.python.org/downloads/ and tick \"Add python.exe to PATH\".";
@@ -83,9 +153,17 @@ fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-/// Turns a line typed in python mode into an Action.
-pub(crate) fn parse(input: &str, folder: &Path) -> Action {
+/// Turns a line typed in python mode into an Action. `names` are the ones you made in Python.
+pub(crate) fn parse(input: &str, folder: &Path, names: &[String]) -> Action {
     let input = input.trim();
+    if is_code(input, names) {
+        return match input {
+            "exit()" | "quit()" => crate::commands::parse("exit"),
+            _ if program().is_none() => Action::Say(MISSING.into()),
+            _ if input.ends_with(':') => Action::Say("Something has to come after the : on the same line, like for i in range(3): print(i). Longer code goes in a file: type code main.py".into()),
+            _ => Action::PythonCode(input.to_string()),
+        };
+    }
     let (word, arg) = input.split_once(' ').map_or((input, ""), |(word, arg)| (word, arg.trim()));
     let cmd = word.strip_prefix('/').unwrap_or(word);
     let say = |text: &str| Action::Say(text.to_string());
@@ -204,7 +282,8 @@ mod tests {
 
     #[test]
     fn python_and_rust_stay_apart() {
-        *FOUND.lock().unwrap() = Some("python");
+        *FOUND.lock().unwrap() = Some(("python", "Python 3.13.0"));
+        let parse = |line: &str, folder: &Path| parse(line, folder, &[]);
         let shell = |action: Action| if let Action::Shell(line) = action { line } else { panic!("{action:?}") };
         let py = folder("py", &["main.py", "game.py"]);
         let rs = folder("rs", &["Cargo.toml"]);
@@ -228,6 +307,27 @@ mod tests {
         for folder in [py, rs] {
             std::fs::remove_dir_all(folder).unwrap();
         }
+    }
+
+    #[test]
+    fn tells_code_from_commands() {
+        let names = ["x".to_string(), "math".into(), "run".into()];
+        for code in [
+            "print(\"hello world\")", "print (\"hello world\")", "print \"old\"", "x", "x + 1", "x = 5", "y=5", "x += 1", "a, b = 1, 2", "n: int = 5", "x[0]", "\"hi\".upper()", "5 + 5", "-5 + 2", "[1, 2]", "f\"{x}\"",
+            "for i in range(3): print(i)", "import random", "from math import pi", "math.pi", "random.randint(1, 6)", "x.y = 1", "x in [1]", "del x", "def f(): return 1", "len([1])", "not x", "# note", "run(5)", "run = 5",
+        ] {
+            assert!(is_code(code, &names), "{code}");
+        }
+        for command in [
+            "run", "run main.py", "run - 5", "test", "test -v", "check", "help", "git status", "git commit -m \"a = b\"", "dir", "dir *.py", "cd ..", "cd (x)", "ls -la", "python -m venv .venv", "pip list", "notepad.exe", "code main.py", "add x==1",
+            "del old.txt", "type main.py", "list", ".\\x.ps1", "$env:PATH", "& calc", "C:\\x.exe", "color accent #ff0000", "echo hi", "main.py", "exit",
+        ] {
+            assert!(!is_code(command, &names), "{command}");
+        }
+        assert_eq!(parse("exit()", Path::new("."), &[]), crate::commands::parse("exit"));
+        // And rust mode never sees any of it as Python.
+        assert!(matches!(crate::commands::parse("print(5)"), Action::Shell(_)));
+        assert!(crate::commands::list(false).iter().all(|(name, _, _)| !crate::python_words::WORDS.iter().any(|(word, _, _)| word == name)));
     }
 
     #[test]

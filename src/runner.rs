@@ -21,6 +21,9 @@ pub(crate) struct Running {
     open: [Vec<u8>; 2],     // the unfinished line of the output, and of the errors
     asked: [bool; 2],       // that unfinished line was shown already, because the program waits for an answer
     last: Instant,          // when the last piece came
+    session: bool,          // Python that waits for your next line: a \x01 on both outputs says a line is done
+    done: [bool; 2],        // which of the two outputs said so
+    pub(crate) names: Vec<String>, // the names you made in that session
     prompts: bool,          // show unfinished lines (not for Claude and Codex, whose lines are JSON)
 }
 
@@ -52,7 +55,12 @@ pub(crate) fn spawn(mut command: Command) -> io::Result<Running> {
     let (sender, pieces) = mpsc::channel();
     read_lines(child.stdout.take().expect("stdout is piped"), false, sender.clone());
     read_lines(child.stderr.take().expect("stderr is piped"), true, sender);
-    Ok(Running { stdin: child.stdin.take(), child, pieces, open: Default::default(), asked: [false; 2], last: Instant::now(), prompts: false })
+    Ok(Running { stdin: child.stdin.take(), child, pieces, open: Default::default(), asked: [false; 2], last: Instant::now(), prompts: false, session: false, done: [false; 2], names: Vec::new() })
+}
+
+/// Starts a program that stays: it gets a line, answers it, and waits for the next one.
+pub(crate) fn spawn_session(command: Command) -> io::Result<Running> {
+    Ok(Running { session: true, prompts: true, ..spawn(command)? })
 }
 
 /// Starts a thread that sends everything from `pipe` to the channel, in lines and parts of lines.
@@ -93,6 +101,23 @@ impl Running {
                     let i = piece.stderr as usize;
                     self.last = Instant::now();
                     self.open[i].extend(piece.bytes);
+                    if self.session && piece.ended && let Some(at) = self.open[i].iter().position(|byte| *byte == 1) {
+                        let names = String::from_utf8_lossy(&self.open[i].split_off(at)[1..]).trim().to_string();
+                        if i == 0 {
+                            self.names = names.split(' ').filter(|name| !name.is_empty()).map(str::to_string).collect();
+                        }
+                        // print("x", end="") leaves a line without an end.
+                        if !std::mem::take(&mut self.asked[i]) && !self.open[i].is_empty() {
+                            out.push(self.take_line(i));
+                        }
+                        self.open[i].clear();
+                        self.done[i] = true;
+                        if self.done == [true; 2] {
+                            self.done = [false; 2];
+                            return Some(0);
+                        }
+                        continue;
+                    }
                     // (An empty rest of a line that was shown already isn't a line of its own.)
                     if piece.ended && !(std::mem::take(&mut self.asked[i]) && self.open[i].is_empty()) {
                         out.push(self.take_line(i));
@@ -128,6 +153,15 @@ impl Running {
                 self.asked[i] = true;
             }
         }
+    }
+
+    /// Is this the Python that stays open for your next line?
+    pub(crate) fn stays(&mut self) -> bool {
+        self.session && matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub(crate) fn was_session(&self) -> bool {
+        self.session
     }
 
     /// Closes the program's input, so it knows nothing more is coming.

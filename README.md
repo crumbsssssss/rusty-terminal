@@ -32,8 +32,13 @@ Type `help` inside Velora for every command.
 
 ## Python mode
 
-`new`, `run`, `check`, `test`, `add` and `remove` work for Python here. Every project gets its own `.venv`, so packages never mix with
+Type Python and it runs: `print("Hello")`, `x = 5`, `for i in range(3): print(i)`. Names you make stay until you close Velora, and Tab lists
+every word of Python with what it does.
+
+`new`, `run`, `check`, `test`, `add` and `remove` work for Python here too. Every project gets its own `.venv`, so packages never mix with
 another project or with Rust. In rust mode those same words belong to cargo, and Velora tells you when you're in the wrong one.
+
+<img src="docs/community.png" width="96" alt="Velora community">
 
 ## Community
 

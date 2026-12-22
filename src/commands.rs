@@ -219,7 +219,8 @@ pub(crate) fn is_rust_only(name: &str) -> bool {
 pub(crate) fn list(python: bool) -> Vec<&'static (&'static str, &'static str, &'static str)> {
     let own = if python { crate::python::COMMANDS } else { &[] };
     let shared = COMMANDS.iter().filter(|(name, _, _)| shown(name) && !(python && (is_rust_only(name) || own.iter().any(|(own, _, _)| own == name))));
-    own.iter().chain(shared).chain(crate::community::plugin_commands()).collect()
+    let words = if python { crate::python_words::WORDS } else { &[] };
+    own.iter().chain(words).chain(shared).chain(crate::community::plugin_commands()).collect()
 }
 
 /// The command closest to a misspelled word (at most 2 changes away), if any.
@@ -341,6 +342,7 @@ pub(crate) enum Action {
     Rust,
     Python,
     NewPython(String),
+    PythonCode(String), // a line of Python itself
     /// Just a line to show, e.g. why this can't work here.
     Say(String),
     Book,
@@ -582,7 +584,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 38] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 39] = [
+    ("2.1.1", &["python mode runs Python itself: print(\"Hello\"), x = 5 and so on. Names you make stay until you close Velora", "Tab in python mode lists every word of Python, its modules and its tools, and says what each one does", "Velora finds Python even when it isn't on the PATH, and shows its version at the top in python mode", "Velora community has its own logo"]),
     ("2.1.0", &["community: projects, plugins and extensions from other people. Everything is scanned before you use it", "submit: send in your own, with a title and a description", "codex mode: Shift+Tab, codex and askcodex, if you have Codex", "model has the ChatGPT models too, and ask works with Claude or ChatGPT", "python mode: Shift+Tab or python. new, run, test and add work for Python, and each project keeps its own packages", "A program's question (like Your name?) shows before you answer it"]),
     ("2.0.10", &["The edge around the window keeps the theme's colour, so no black edge in light themes", "\"copied\" shows when you press Ctrl+C, not already when you select", "Money is shorter: $0 or $1.5 instead of $0.0000"]),
     ("2.0.9", &["Ctrl+C no longer closes Velora. It copies, or stops a running program; type exit to close"]),
@@ -808,6 +811,7 @@ impl App {
                 }
             }
             Action::Shell(cmd) => self.shell(&cmd),
+            Action::PythonCode(code) => self.python_code(&code),
             Action::Usage(usage) => self.say(&format!("This command needs more. Usage: {usage}"), ERROR),
             Action::Unknown(cmd) => {
                 let word = cmd.trim_start_matches('/');
@@ -821,6 +825,29 @@ impl App {
             }
         }
         Ok(false)
+    }
+
+    /// Gives a line to the Python that stays open. A project with its own packages has its own Python.
+    fn python_code(&mut self, code: &str) {
+        let folder = std::env::current_dir().unwrap_or_default();
+        let Some(python) = crate::python::for_folder(&folder) else { return self.say(crate::python::MISSING, ERROR) };
+        if self.busy() {
+            return;
+        }
+        if self.python_session.as_ref().is_some_and(|(used, _)| *used != python) && !self.python_names.is_empty() {
+            self.say("This folder uses another Python, so the names you made before are gone.", ACCENT);
+        }
+        let open = self.python_session.take().filter(|(used, _)| *used == python).map(|(_, mut running)| running.stays().then_some(running));
+        let mut running = match open.flatten() {
+            Some(running) => running,
+            None => match crate::python::session(&python) {
+                Ok(running) => running,
+                Err(e) => return self.say(&format!("Could not start Python: {e}"), ERROR),
+            },
+        };
+        running.send_line(&serde_json::json!({"folder": folder, "code": code}).to_string());
+        self.session_python = python;
+        self.running = Some(running);
     }
 
     /// Starts a PowerShell command in the background; main.rs shows its output as it comes.

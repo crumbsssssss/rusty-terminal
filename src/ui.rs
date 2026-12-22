@@ -468,7 +468,7 @@ impl App {
                 Span::from("Velora Terminal").fg(TEXT).bold(),
                 Span::from(concat!(" v", env!("CARGO_PKG_VERSION"))).fg(DIM),
             ]),
-            Line::from(format!("{} · {} mode{spent}", self.rust_version, self.mode.name())).fg(DIM),
+            Line::from(format!("{} · {} mode{spent}", self.language_version(), self.mode.name())).fg(DIM),
             Line::from(cwd).fg(DIM),
         ];
         // The logo picture goes in the empty corner on the left (main.rs draws it after the frame).
@@ -476,7 +476,7 @@ impl App {
         let text = Rect { x: header.x + self.logo_columns, width: header.width.saturating_sub(self.logo_columns), ..header };
         frame.render_widget(Paragraph::new(head), text);
         if any_ai() && header_height > 0 {
-            let name = Rect { x: text.x + self.rust_version.chars().count() as u16 + 3, y: text.y + 1, width: 11, height: 1 };
+            let name = Rect { x: text.x + self.language_version().chars().count() as u16 + 3, y: text.y + 1, width: 11, height: 1 };
             self.clickable.push((name.intersection(text), Click::Mode)); // the mode's name up here too
         }
 
@@ -599,15 +599,20 @@ impl App {
         let first = selected.saturating_sub(list_height.saturating_sub(1));
         let typed = self.input.trim().trim_start_matches('/');
         let mut list_lines = Vec::new();
-        for (k, (i, (name, args, _))) in list.iter().enumerate().skip(first).take(list_height).enumerate() {
+        for (k, (i, (name, args, about))) in list.iter().enumerate().skip(first).take(list_height).enumerate() {
             self.clickable.push((Rect { y: popup.y + k as u16, height: 1, ..popup }, Click::ListRow(i)));
             let picked = i == selected;
             // A close spelling, not a real match: say so (Tab picks it).
             let label = if name.starts_with(typed) { "" } else { "   did you mean?" };
+            let mut rest = format!(" {}", crate::commands::fill_in(args));
+            if self.python {
+                // Python's own words need a few words with them: there are many, and most are new to you.
+                rest = format!("{rest:<width$}  {about}", width = 32usize.saturating_sub(name.len()));
+            }
             list_lines.push(Line::from(vec![
                 Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
                 Span::from(*name).fg(if picked { BLUE } else { TEXT }),
-                Span::from(format!(" {}", crate::commands::fill_in(args))).fg(DIM),
+                Span::from(rest).fg(DIM),
                 Span::from(label).fg(DIM).italic(),
             ]));
         }
@@ -984,9 +989,12 @@ mod tests {
                 }
             }
         }
+        let community = name.contains("community");
+        let logo = if community { crate::logo::community_pixels(theme, 108) } else { crate::logo::pixels(theme, 108) };
+        let left = if community { 2.0 * w as f32 } else { 0.0 };
         // The logo is 3 lines tall, like in the terminal; drawn from a bigger one so it stays sharp.
-        for (i, [r, g, b, solid]) in crate::logo::pixels(theme, 108).into_iter().enumerate().filter(|(_, p)| p[3] > 0) {
-            let (x, y) = ((i % 108) as f32 / 2.0, top as f32 + (i / 108) as f32 / 2.0);
+        for (i, [r, g, b, solid]) in logo.into_iter().enumerate().filter(|(_, p)| p[3] > 0) {
+            let (x, y) = (left + (i % 108) as f32 / 2.0, top as f32 + (i / 108) as f32 / 2.0);
             svg += &format!("<rect x='{x}' y='{y}' width='.5' height='.5' fill='rgb({r},{g},{b})' fill-opacity='{:.2}' shape-rendering='crispEdges'/>\n", solid as f32 / 255.0);
         }
         svg += "</svg>\n";
@@ -1037,6 +1045,7 @@ mod tests {
     #[test]
     #[ignore] // makes pictures, run with: cargo test -- --ignored previews
     fn previews() {
+        std::fs::write("previews/community.rgba", crate::logo::community_pixels("claude", 1024).concat()).unwrap();
         crate::community::example_pages(|name, draw| save_drawing(name, "claude", 0, draw));
         let mut app = crate::App::new();
         save_preview(&mut app, "1-start");

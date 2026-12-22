@@ -8,11 +8,13 @@
 //! and only what was approved gets into the list, with its fingerprint. Velora checks that fingerprint
 //! and scans the zip again on your computer before you can use it.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
+use ratatui::crossterm::cursor::MoveTo;
+use ratatui::crossterm::execute;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::layout::Rect;
 use ratatui::style::Stylize;
@@ -461,16 +463,17 @@ struct Page {
     view: View,
     form: Form,
     busy: &'static str,         // what it's doing, while you wait
+    logo_columns: u16,          // how wide the logo at the top is
     clicks: Vec<(Rect, usize)>, // what is where: 0-3 a tab, ROW and up a row or a box
 }
 
 const ROW: usize = 10;
 
 impl Page {
-    fn new(tab: Tab) -> Page {
+    fn new(tab: Tab, logo_columns: u16) -> Page {
         let kind = [Tab::Plugins, Tab::Projects].into_iter().find(|kind| source(*kind).is_ok()).unwrap_or(Tab::Projects);
         let form = Form { kind, title: String::new(), description: String::new(), focus: 1 };
-        Page { tab, selected: 0, entries: Ok(Vec::new()), view: View::List, form, busy: "", clicks: Vec::new() }
+        Page { tab, selected: 0, entries: Ok(Vec::new()), view: View::List, form, busy: "", logo_columns, clicks: Vec::new() }
     }
 
     fn shown(&self) -> Vec<&Entry> {
@@ -484,11 +487,12 @@ impl Page {
     fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let mut clicks = Vec::new();
+        let beside = Rect { x: 2 + self.logo_columns, y: 0, width: area.width.saturating_sub(4 + self.logo_columns), height: 2 }.intersection(area);
+        frame.render_widget(Paragraph::new(vec![Line::from("Velora community").fg(TEXT).bold(), Line::from("made by people like you").fg(DIM)]), beside);
         let mut put = |lines: Vec<Line<'static>>, y: u16, height: u16| {
             let place = Rect { x: 2, y, width: area.width.saturating_sub(4), height }.intersection(area);
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), place);
         };
-        put(vec![Line::from(vec![Span::from("Velora community").fg(TEXT).bold(), Span::from("  made by people like you").fg(DIM)])], 1, 1);
         // The tabs, each one clickable.
         let (mut spans, mut x) = (Vec::new(), 2);
         for (i, tab) in TABS.into_iter().enumerate() {
@@ -628,7 +632,7 @@ impl App {
             return Ok(());
         }
         terminal.clear()?; // the logo is a picture, which only a clear takes away
-        let result = self.community_pages(terminal, &mut Page::new(tab));
+        let result = self.community_pages(terminal, &mut Page::new(tab, self.logo_columns));
         self.logo_dirty = true;
         terminal.clear()?;
         result?.iter().for_each(|line| self.say(line, ACCENT));
@@ -637,12 +641,23 @@ impl App {
 
     fn community_pages(&mut self, terminal: &mut DefaultTerminal, page: &mut Page) -> io::Result<Vec<String>> {
         let mut theme = self.theme.clone();
+        let size = self.logo_pixels;
+        let mut drawn = None; // the theme and window size the logo was drawn for
         let mut draw = |page: &mut Page, theme: &str| {
             terminal.hide_cursor()?;
             terminal.draw(|frame| {
                 page.draw(frame);
                 crate::ui::paint(theme, frame);
             })?;
+            let now = Some((theme.to_string(), terminal.size()?));
+            if drawn != now {
+                let logo = crate::logo::sixel(&crate::logo::community_pixels(theme, size), size, 0);
+                let mut out = io::stdout();
+                execute!(out, MoveTo(2, 0))?;
+                out.write_all(logo.as_bytes())?;
+                out.flush()?;
+                drawn = now;
+            }
             io::Result::Ok(())
         };
         page.busy = "Getting the list…";
@@ -805,7 +820,7 @@ pub(crate) fn example_pages(mut save: impl FnMut(&str, &mut dyn FnMut(&mut Frame
         ("23-community-blocked", Tab::Projects, scanned("weather/main.py", "exec(base64) https://discord.com/api/webhooks/")),
         ("24-community-submit", Tab::Submit, View::List),
     ] {
-        let mut page = Page::new(tab);
+        let mut page = Page::new(tab, 7);
         page.entries = Ok(vec![entry("Guess the number", "A small game: the computer picks a number and you guess it. Good first project."), weather.clone()]);
         page.view = view;
         page.form = Form { kind: Tab::Extensions, title: "Deep purple".into(), description: "A calm dark theme with purple commands and a gold logo.".into(), focus: 2 };

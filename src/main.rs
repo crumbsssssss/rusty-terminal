@@ -16,6 +16,7 @@ mod select;
 mod approve;
 mod plan;
 mod python;
+mod python_words;
 mod question;
 mod remote;
 mod setup;
@@ -105,6 +106,9 @@ struct App {
     approval: Option<approve::Approval>, // Claude wants to change a file: the Yes/No card
     mode: Mode,
     python: bool,        // the language you're in: Python, or Rust (stays the same in claude and codex mode)
+    python_session: Option<(std::path::PathBuf, Running)>, // the Python that runs your lines, while it waits, and which one it is
+    session_python: std::path::PathBuf, // the same, for the one running now
+    python_names: Vec<String>, // the names you made in it
     ai: ask::Ai,         // who ask goes to in rust mode
     asked: ask::Ai,      // who is answering now (or answered last)
     gpt: String,         // the ChatGPT model you picked
@@ -164,6 +168,9 @@ impl App {
             approval: None,
             mode: Mode::Rust,
             python: false,
+            python_session: None,
+            session_python: Default::default(),
+            python_names: Vec::new(),
             ai,
             asked: ai,
             gpt,
@@ -213,6 +220,8 @@ impl App {
             Vec::new()
         } else if self.show_all && self.input.is_empty() {
             commands::list(self.python)
+        } else if self.python && self.python_names.iter().any(|name| name == self.input.trim()) {
+            Vec::new() // your own name: Enter shows its value
         } else {
             let list = completions(&self.input, self.python);
             // Nothing starts with the typed word? Offer a close spelling ("did you mean").
@@ -243,7 +252,14 @@ impl App {
             }
         }
         if let Some(code) = exit_code {
-            self.running = None;
+            if let Some(mut running) = self.running.take() {
+                if running.stays() {
+                    self.python_names = std::mem::take(&mut running.names);
+                    self.python_session = Some((self.session_python.clone(), running));
+                } else if running.was_session() && !std::mem::take(&mut self.python_names).is_empty() {
+                    self.say("Python was stopped, so the names you made are gone.", ACCENT);
+                }
+            }
             let problems = std::mem::take(&mut self.problems);
             let was_asking = std::mem::take(&mut self.asking);
             let verb = if was_asking { "Worked" } else { "Ran" };
@@ -444,7 +460,8 @@ impl App {
             // Enter only fills in real completions; a "did you mean" guess needs Tab,
             // so a shell word like `dir` still runs when Enter is pressed.
             let typed = self.input.trim_start_matches('/').to_string();
-            let fills = |name: &str| name != typed && (key.code == KeyCode::Tab || name.starts_with(typed.as_str()));
+            // (dir on its own shows your files, so Enter doesn't make it Python's dir( .)
+            let fills = |name: &str| name != typed && !(typed == "dir" && key.code == KeyCode::Enter) && (key.code == KeyCode::Tab || name.starts_with(typed.as_str()));
             match key.code {
                 // Ctrl+C stops the running program. It never closes Velora: that's what exit is for.
                 KeyCode::Char('c') if ctrl => {
@@ -570,11 +587,16 @@ impl App {
         }
     }
 
+    /// The version at the top: Python's in python mode, else Rust's.
+    fn language_version(&self) -> &str {
+        if self.mode == Mode::Python { python::version().unwrap_or("Python not found") } else { &self.rust_version }
+    }
+
     /// Reads a typed command in the language you're in.
     fn read(&self, line: &str) -> commands::Action {
         let folder = std::env::current_dir().unwrap_or_default();
         if self.python {
-            return python::parse(line, &folder);
+            return python::parse(line, &folder, &self.python_names);
         }
         let word = line.trim().split(' ').next().unwrap_or("").trim_start_matches('/');
         match python::not_rust(word, &folder) {
@@ -589,7 +611,7 @@ impl App {
             use ratatui::crossterm::cursor::MoveTo;
             use std::io::Write;
             if self.logo_cache.0 != self.theme || self.logo_cache.1.is_empty() {
-                self.logo_cache = (self.theme.clone(), logo::sixel(&self.theme, self.logo_pixels, 0));
+                self.logo_cache = (self.theme.clone(), logo::sixel(&logo::pixels(&self.theme, self.logo_pixels), self.logo_pixels, 0));
             }
             let (x, y) = self.logo_at.unwrap_or_default();
             let mut out = io::stdout();
@@ -830,7 +852,11 @@ fn completions(input: &str, python: bool) -> Vec<&'static (&'static str, &'stati
     if typed.is_empty() {
         return Vec::new();
     }
-    commands::list(python).into_iter().filter(|(name, _, _)| name.starts_with(typed)).collect()
+    let mut list: Vec<_> = commands::list(python).into_iter().filter(|(name, _, _)| name.starts_with(typed)).collect();
+    if python {
+        list.sort_by_key(|(name, _, _)| *name != typed); // the command help before Python's help(
+    }
+    list
 }
 
 /// Stops Windows itself from closing Velora on Ctrl+C, which it does when a program running in
@@ -968,6 +994,9 @@ mod tests {
 
     #[test]
     fn completes_the_typed_text() {
+        assert_eq!(completions("help", true)[0].0, "help");
+        assert_eq!(completions("prin", true)[0].0, "print(");
+        assert!(completions("prin", false).is_empty()); // rust mode has none of Python's words
         let names = |input| completions(input, false).iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
         assert_eq!(names("cla"), ["claude", "claudemode"]);
         assert_eq!(names("/cla"), ["claude", "claudemode"]); // a "/" is ignored

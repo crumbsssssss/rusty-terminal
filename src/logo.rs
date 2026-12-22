@@ -55,6 +55,18 @@ fn on_mark(x: f32, y: f32, size: usize) -> bool {
     })
 }
 
+/// Velora community's mark, on the same tile: three people, the middle one in front.
+fn on_people(x: f32, y: f32) -> bool {
+    let x = (x - 256.0).abs(); // the left half is the right half mirrored
+    // A head and shoulders in the middle of `cx`; `more` makes it that much bigger all around.
+    let person = |cx: f32, head: f32, radius: f32, bottom: f32, wide: f32, tall: f32, more: f32| {
+        let dx = x - cx;
+        dx.powi(2) + (y - head).powi(2) <= (radius + more).powi(2) || (y <= bottom + more && (dx / (wide + more)).powi(2) + ((y - bottom) / (tall + more)).powi(2) <= 1.0)
+    };
+    let front = |more| person(0.0, 182.0, 58.0, 384.0, 104.0, 124.0, more);
+    front(0.0) || (person(126.0, 214.0, 41.0, 356.0, 74.0, 90.0, 0.0) && !front(20.0))
+}
+
 /// Your own logo picture is kept as 256 x 256 pixels, 4 bytes each: blue, green, red, how solid.
 const PICTURE: usize = 256;
 
@@ -142,6 +154,16 @@ pub(crate) fn pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
     if let Some(picture) = own() {
         return resize(&picture, size);
     }
+    draw(theme, size, |x, y| on_mark(x, y, size))
+}
+
+/// Velora community's logo, the same way.
+pub(crate) fn community_pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
+    draw(theme, size, on_people)
+}
+
+/// The theme's tile with a mark on it.
+fn draw(theme: &str, size: usize, on_mark: impl Fn(f32, f32) -> bool) -> Vec<[u8; 4]> {
     let (light, dark, mark) = colours(theme);
     const SAMPLES: usize = 4; // 4 x 4 looks per pixel, for smooth edges
     let mut out = Vec::with_capacity(size * size);
@@ -154,7 +176,7 @@ pub(crate) fn pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
                     let py = (y as f32 + (sy as f32 + 0.5) / SAMPLES as f32) * 512.0 / size as f32;
                     if in_tile(px, py) {
                         inside += 1;
-                        marked += on_mark(px, py, size) as usize;
+                        marked += on_mark(px, py) as usize;
                     }
                 }
             }
@@ -168,8 +190,7 @@ pub(crate) fn pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
 
 /// The logo as a sixel image: text the terminal (Windows Terminal 1.22+) shows as a picture.
 /// `top` empty pixels above it put it in the middle of the lines next to it.
-pub(crate) fn sixel(theme: &str, size: usize, top: usize) -> String {
-    let pixels = pixels(theme, size);
+pub(crate) fn sixel(pixels: &[[u8; 4]], size: usize, top: usize) -> String {
     // A sixel picture has at most 256 colours, so round the colours until they fit.
     let (mut palette, mut index) = (Vec::new(), Vec::new());
     for shift in 2..8 {
@@ -353,11 +374,19 @@ mod tests {
 
     #[test]
     fn makes_a_sixel_and_an_icon() {
-        let six = sixel("claude", 40, 10);
+        let six = sixel(&pixels("claude", 40), 40, 10);
         assert!(six.starts_with("\x1bP0;1;0q\"1;1;40;50") && six.ends_with("\x1b\\"));
         let ico = ico("dark");
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 5, 0]);
         assert_eq!(colours("dark").2, [28, 28, 28]); // a white tile gets a dark mark
+    }
+
+    #[test]
+    fn draws_the_community_logo() {
+        let logo = community_pixels("claude", 64);
+        let at = |x: usize, y: usize| logo[y * 64 + x];
+        assert_eq!([at(32, 22), at(32, 44), at(16, 26), at(47, 26)], [[245, 230, 200, 255]; 4]); // the heads and a body
+        assert_eq!(at(32, 8), [59, 36, 22, 255]); // the tile
     }
 
     #[test]

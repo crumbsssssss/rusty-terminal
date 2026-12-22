@@ -176,6 +176,10 @@ fn found() -> Vec<(bool, &'static str, String)> {
             Some(out) => (true, "Rust", String::from_utf8_lossy(&out.stdout).trim().to_string()),
             None => (false, "Rust", "not found: install it from rustup.rs, then run setup again".into()),
         },
+        match crate::python::version() {
+            Some(version) => (true, "Python", version.to_string()),
+            None => (false, "Python", "not found (only for python mode): get it from python.org/downloads".into()),
+        },
         if crate::commands::claude_installed() {
             (true, "Claude Code", "ask, why and Ask Claude will help you (needs Claude Pro or Max)".into())
         } else {
@@ -214,7 +218,7 @@ pub(crate) fn page(theme: &str, title: &str, lines: &[Line<'static>], keys: &[Ke
     let (width, height) = crate::cell_pixels().unwrap_or((10, 20));
     let size = 3 * height as usize;
     let columns = size.div_ceil(width as usize) as u16 + 1;
-    let picture = crate::logo::sixel(theme, size, 0);
+    let picture = crate::logo::sixel(&crate::logo::pixels(theme, size), size, 0);
     let mut drawn = false;
     let key = loop {
         terminal.draw(|frame| draw_page(frame, columns, title, lines))?;

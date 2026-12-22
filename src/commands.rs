@@ -506,7 +506,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 35] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 36] = [
+    ("2.0.9", &["Ctrl+C no longer closes Velora. It copies, or stops a running program; type exit to close"]),
     ("2.0.8", &["Copy: drag over any text and let go (it says how many chars)", "Paste: several lines at once no longer run one by one", "Changing the theme no longer minimises the window", "The tab's icon follows the theme right away, like the logo and the taskbar"]),
     ("2.0.7", &["The taskbar shows a new logo right away instead of the old one"]),
     ("2.0.6", &["The logo is now >_, made from Velora's V"]),

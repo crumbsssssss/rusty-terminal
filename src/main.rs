@@ -374,14 +374,13 @@ impl App {
             let typed = self.input.trim_start_matches('/').to_string();
             let fills = |name: &str| name != typed && (key.code == KeyCode::Tab || name.starts_with(typed.as_str()));
             match key.code {
-                KeyCode::Char('c') if ctrl => match &mut self.running {
-                    // Ctrl+C stops the running program; with nothing running it quits the app.
-                    Some(running) => {
+                // Ctrl+C stops the running program. It never closes Velora: that's what exit is for.
+                KeyCode::Char('c') if ctrl => {
+                    if let Some(running) = &mut self.running {
                         running.stop();
                         self.say("(stopped)", Color::LightRed);
                     }
-                    None => return Ok(()),
-                },
+                }
                 // Esc stops Claude while it answers, like in Claude Code; otherwise it clears the input.
                 KeyCode::Esc if self.asking => {
                     if let Some(running) = &mut self.running {
@@ -742,6 +741,21 @@ fn completions(input: &str) -> Vec<&'static (&'static str, &'static str, &'stati
     COMMANDS.iter().filter(|(name, _, _)| name.starts_with(typed) && commands::shown(name)).collect()
 }
 
+/// Stops Windows itself from closing Velora on Ctrl+C, which it does when a program running in
+/// Velora changed the console's settings. Programs started from here don't inherit this.
+fn ignore_ctrl_c() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
+    }
+    // 0 is Ctrl+C. Answering 1 means "handled"; the rest (like closing the window) works as usual.
+    extern "system" fn handler(event: u32) -> i32 {
+        (event == 0) as i32
+    }
+    // SAFETY: the handler is a plain function that lives as long as the program.
+    unsafe { SetConsoleCtrlHandler(handler, 1) };
+}
+
 fn main() -> io::Result<()> {
     // NO_COLOR=1 (set where Velora may be launched from) turns colours off in crossterm and in
     // programs we start, like cargo and claude. Removing it here also cleans what they inherit.
@@ -780,6 +794,7 @@ fn main() -> io::Result<()> {
     update::check_in_background(); // is there a newer Velora? (says so when the answer comes)
     plan::check_in_background(); // Claude Code and a Pro, Max or Ultra plan? (shows the Claude features)
     taskbar::apply(&logo::icon_path(&app.theme)); // own taskbar button
+    ignore_ctrl_c();
     let result = app.run(&mut terminal);
     taskbar::restore();
     ratatui::crossterm::execute!(io::stdout(), ratatui::crossterm::event::DisableMouseCapture)?;

@@ -723,7 +723,7 @@ impl App {
         self.cursor_spot = (cursor_x.min(input.right().saturating_sub(1)), input.y + row.min(input.height.saturating_sub(1)));
         frame.set_cursor_position(self.cursor_spot);
 
-        // Mode line. Ctrl+C stops a running program, otherwise it quits the app.
+        // Mode line. Ctrl+C stops a running program.
         let mut spans = vec![
             if self.claude_mode { Span::from("  ▸▸ claude mode").fg(ACCENT) } else { Span::from("  ▸▸ rust mode").fg(BLUE) },
             // The model and effort ask uses.

@@ -708,7 +708,7 @@ impl App {
             } else if text.starts_with("◇ ") {
                 // Whose answer this is, or what one AI says to the other: "◇ Claude → Codex: …", in the colour of who says it.
                 let colour = ai_colour(if text.starts_with("◇ Codex") { Ai::Codex } else { Ai::Claude });
-                let name = text.split_once(':').map_or(text.as_str(), |(name, _)| name).len();
+                let name = text.split_once(':').map_or(text.as_str(), |(name, _)| name).chars().count();
                 push_places(&mut rows, text, width, Span::from("▎ ").fg(colour), "  ", Style::new().fg(TEXT), (name, Style::new().fg(colour).bold()), &[]);
             } else if *color == ACCENT {
                 // Notices from Velora itself (welcome, mode changes) get Claude's salmon bar.

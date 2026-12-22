@@ -1075,9 +1075,9 @@ impl App {
         } else if !list.is_empty() {
             spans.push(Span::from("  · ↑/↓ pick · Enter fill in · click to run · Esc close").fg(DIM));
         } else if self.mode.is_ai() {
-            spans.push(Span::from(format!("  · just type to talk to {} · Shift+Tab {} mode", self.ai().name(), self.mode.next().name())).fg(DIM));
+            spans.push(Span::from(format!("  · just type to talk to {}", self.ai().name())).fg(DIM));
         } else {
-            spans.push(Span::from(format!("  · Tab commands · Shift+Tab {} mode · ↑/↓ history", self.mode.next().name())).fg(DIM));
+            spans.push(Span::from("  · Tab commands · ↑/↓ history").fg(DIM));
         }
         frame.render_widget(Line::from(spans), mode);
         let name = Rect { width: self.mode.name().len() as u16 + 10, height: 1, ..mode }; // "  ▸▸ claude mode"

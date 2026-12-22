@@ -671,7 +671,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 52] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 53] = [
+    ("2.5.3", &["The line at the bottom is shorter: no more Shift+Tab text (Shift+Tab still works)"]),
     ("2.5.2", &["The brown logo is back. Only the dev theme has the grey one with a white >_"]),
     ("2.5.1", &["The logo is now grey with a white >_"]),
     ("2.5.0", &[

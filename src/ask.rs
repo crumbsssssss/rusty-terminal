@@ -819,6 +819,12 @@ mod tests {
         app.open_picker(Pick::Effort, None);
         assert_eq!(app.picker.as_ref().unwrap().pick, Pick::Model);
         assert_eq!(app.effort_name(Ai::Claude), "free");
+        // Everything of Claude Code needs a paid plan.
+        for line in ["claude", "remote", "remote off", "ultracode", "agents find bugs", "agents", "effort", "usage", "newchat", "fastmode"] {
+            assert!(crate::commands::parse(line).missing().is_some(), "{line}");
+            assert!(!crate::commands::shown(line), "{line}");
+        }
+        assert!(["ask hi", "askclaude hi", "why", "model"].iter().all(|line| crate::commands::parse(line).missing().is_none() && crate::commands::shown(line)));
         crate::plan::TEST_APP.set(false);
         crate::plan::TEST_READY.set(true);
         // The link has your question, and only as much of the screen as fits.

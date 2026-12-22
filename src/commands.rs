@@ -602,13 +602,18 @@ pub(crate) fn shown(name: &str) -> bool {
         && (crate::plan::ready() || crate::codex::ready() || !AI_COMMANDS.contains(&word) || (app && ["ask", "model", "why"].contains(&word)))
 }
 
+const PAID_ONLY: &str = "That needs Claude Code and a Claude Pro, Max or Ultra plan: https://claude.com/pricing";
+
 impl Action {
     /// What this needs and you don't have, as a line to show.
-    fn missing(&self) -> Option<&'static str> {
+    pub(crate) fn missing(&self) -> Option<&'static str> {
         match self {
+            // The free Claude app only answers questions. Everything else is Claude Code's, and that needs a paid plan.
+            Action::Ask(_, question) if crate::plan::app() && !crate::codex::ready() && question.contains(crate::agents::USE_AGENTS) => Some(PAID_ONLY),
+            Action::Effort | Action::Limits | Action::NewChat | Action::Switch(..) | Action::Agents if crate::plan::app() && !crate::codex::ready() => Some(PAID_ONLY),
             Action::Ask(Some(Ai::Claude), _) if crate::plan::app() => None,
             Action::Claude | Action::Remote(_) | Action::Ask(Some(Ai::Claude), _) | Action::Switch("ultracode", _) if !crate::plan::ready() => {
-                Some("That needs Claude Code and a Claude Pro, Max or Ultra plan: https://claude.com/pricing")
+                Some(PAID_ONLY)
             }
             Action::Codex | Action::Ask(Some(Ai::Codex), _) if !crate::codex::ready() => {
                 Some("That needs Codex, signed in with your ChatGPT account: https://developers.openai.com/codex (then open Velora again)")
@@ -669,6 +674,7 @@ pub(crate) fn log(line: &str) {
 pub(crate) const CHANGELOG: [(&str, &[&str]); 50] = [
     ("2.5.0", &[
         "Claude and ChatGPT can work at the same time. ask lets you pick one, or both as a team",
+        "Claude is always orange and Codex always blue, so you see who says what",
         "They can talk to each other: you see it as Claude → Codex. After 6 messages they stop, to save your limits",
         "No paid Claude plan? Velora sees that, and your questions open in the free Claude app, with Haiku or Sonnet",
         "New theme: dev, a soft dark grey (#1C1D23)",

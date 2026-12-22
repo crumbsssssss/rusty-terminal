@@ -97,6 +97,15 @@ impl App {
         [Ai::Claude, Ai::Codex].into_iter().filter(|who| self.works(*who)).map(Ai::name).collect::<Vec<_>>().join(" and ")
     }
 
+    pub(crate) fn both_work(&self) -> bool {
+        self.works(Ai::Claude) && self.works(Ai::Codex)
+    }
+
+    /// Is a card open for you, or on its way?
+    pub(crate) fn needs_you(&self) -> bool {
+        self.approval.is_some() || !self.approvals_waiting.is_empty() || self.question.is_some() || self.question_waiting.is_some()
+    }
+
     /// Before a new answer: the one that is going on makes room. False (and says so) if this AI is busy itself.
     pub(crate) fn make_room(&mut self, who: Ai) -> bool {
         if self.works(who) {
@@ -129,18 +138,17 @@ impl App {
 
     /// Who should be in front: the one that needs you, or else one that is still working.
     pub(crate) fn pick_front(&mut self) {
-        let front_needs_you = self.approval.is_some() || !self.approvals_waiting.is_empty() || self.question.is_some() || self.question_waiting.is_some();
         let Some(other) = &self.other else { return };
         if !other.asking && !other.needs_you() {
             self.other = None; // it's done
-        } else if !front_needs_you && (other.needs_you() || !self.asking) {
+        } else if !self.needs_you() && (other.needs_you() || !self.asking) {
             self.swap_ais();
         }
     }
 
     /// A line above an answer: whose is it?
     pub(crate) fn say_name(&mut self, who: Ai) {
-        self.say(&format!("◆ {}", who.name()), ACCENT);
+        self.say(&format!("◇ {}", who.name()), ACCENT);
     }
 
     /// Asks both at once.
@@ -175,9 +183,7 @@ impl App {
         let Some((start, text)) = find_letter(&answer, to) else { return };
         self.take_lines(first + start, end);
         self.answer_open = false;
-        for (i, line) in text.lines().enumerate() {
-            self.say(&if i == 0 { format!("◆ {} → {}: {line}", from.name(), to.name()) } else { format!("  {line}") }, ACCENT);
-        }
+        self.say(&format!("◇ {} → {}: {}", from.name(), to.name(), text.split_whitespace().collect::<Vec<_>>().join(" ")), ACCENT);
         if self.mail.sent >= MOST_LETTERS {
             return self.say(&format!("Not sent: they've sent each other {MOST_LETTERS} messages now, and that uses your limits. Ask one of them something to let them go on."), ERROR);
         }
@@ -245,7 +251,7 @@ mod tests {
             app.as_ai(|app| app.add_answer(claude));
             app.swap_ais();
         }
-        assert_eq!(said(&app), ["one two", "three", "> hi codex", "◆ Codex", "eins zwei", "drei"]);
+        assert_eq!(said(&app), ["one two", "three", "> hi codex", "◇ Codex", "eins zwei", "drei"]);
         assert!(!app.make_room(Ai::Codex) && !app.make_room(Ai::Claude)); // both are busy
     }
 
@@ -271,14 +277,14 @@ mod tests {
             app.add_answer("The struct is ready.\n\n**@Codex:** it is called Player.\nUse it in main.rs.");
             app.find_letter();
         });
-        assert_eq!(said(&app)[..4], ["The struct is ready.", "", "◆ Claude → Codex: it is called Player.", "  Use it in main.rs."]);
+        assert_eq!(said(&app)[..3], ["The struct is ready.", "", "◇ Claude → Codex: it is called Player. Use it in main.rs."]);
         assert_eq!(app.mail.letters, [(Ai::Claude, Ai::Codex, "it is called Player.\nUse it in main.rs.".to_string())]);
         app.send_mail();
         assert_eq!(app.mail.letters.len(), 1); // Codex is still busy
         // Codex's answer is still in its own place.
         app.swap_ais();
         app.as_ai(|app| app.add_answer("ok"));
-        assert_eq!(said(&app)[4..], ["> hi codex", "◆ Codex", "ok"]);
+        assert_eq!(said(&app)[3..], ["> hi codex", "◇ Codex", "ok"]);
         // They can't go on forever.
         app.mail.sent = MOST_LETTERS;
         app.as_ai(|app| {

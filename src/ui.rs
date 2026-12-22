@@ -16,6 +16,9 @@ use crate::question::Card;
 // The colours, picked from Claude Code's screen. Change them here to restyle the whole app.
 pub const ACCENT: Color = Color::Rgb(215, 119, 87); // Claude's salmon: notices and the mode line
 pub const SKY: Color = Color::Rgb(90, 165, 230); // python mode
+/// Claude's and Codex's own colours, for when both are on the screen. The same in every theme (darker on a light one).
+pub const CLAUDE: Color = Color::Rgb(216, 119, 87);
+pub const CODEX: Color = Color::Rgb(140, 170, 255);
 pub const RUST: Color = Color::Rgb(198, 166, 250); // rust mode: a theme mixes it from its own two colours
 pub const BLUE: Color = Color::Rgb(177, 185, 249); // highlighted words, like command names
 pub const TEXT: Color = Color::Rgb(220, 220, 220); // normal text
@@ -45,7 +48,7 @@ pub(crate) const THEMES: [(&str, &str); 17] = [
     ("neon", "bright cyan and magenta"),
     ("gold", "amber and gold on black"),
     ("snow", "soft blue on white"),
-    ("dev", "soft dark grey with teal and apricot"),
+    ("dev", "soft dark grey, with orange and blue"),
     ("mine", "your own colours (type color to pick them, the logo too)"),
 ];
 
@@ -62,13 +65,17 @@ const PALETTES: [(&str, [(u8, u8, u8); 8]); 11] = [
     ("neon", [(0, 240, 255), (255, 60, 220), (180, 250, 255), (235, 240, 255), (120, 120, 160), (40, 20, 60), (255, 120, 240), (8, 6, 18)]),
     ("gold", [(255, 190, 40), (255, 225, 130), (255, 235, 170), (240, 226, 190), (150, 130, 90), (50, 40, 12), (255, 205, 90), (0, 0, 0)]),
     ("snow", [(40, 110, 200), (0, 140, 160), (110, 170, 240), (35, 40, 50), (120, 128, 140), (222, 232, 245), (30, 90, 170), (248, 250, 253)]),
-    ("dev", [(118, 200, 188), (240, 184, 134), (188, 234, 226), (226, 228, 234), (136, 140, 154), (44, 46, 56), (160, 206, 214), (28, 29, 35)]),
+    ("dev", [(224, 128, 96), (140, 170, 255), (248, 188, 164), (226, 228, 234), (136, 140, 154), (44, 46, 56), (160, 186, 226), (28, 29, 35)]),
 ];
 
 /// A theme recolours the finished screen: each colour above is swapped for the theme's version.
 /// `background` is true for a cell's background colour.
 pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
     let rgb = |r, g, b| Color::Rgb(r, g, b);
+    if color == CLAUDE || color == CODEX {
+        let light = matches!(themed(theme, Color::Reset, true), Color::Rgb(r, g, b) if r as u16 + g as u16 + b as u16 > 400);
+        return if light { themed("light", if color == CLAUDE { ACCENT } else { BLUE }, false) } else { color };
+    }
     if color == RUST
         && theme != "default"
         && let (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) = (themed(theme, ACCENT, false), themed(theme, BLUE, false))
@@ -143,6 +150,11 @@ pub(crate) fn themed(theme: &str, color: Color, background: bool) -> Color {
         ("light", CODE) => rgb(50, 90, 170),
         _ => color,
     }
+}
+
+/// Each AI has its own colour.
+pub(crate) fn ai_colour(ai: Ai) -> Color {
+    if ai == Ai::Claude { CLAUDE } else { CODEX }
 }
 
 /// Everything salmon becomes the blue of the highlighted words. It runs before the theme, which has its own two colours.
@@ -693,6 +705,11 @@ impl App {
                 let found = places_in(text);
                 push_places(&mut rows, text, width, Span::from("▎ ").fg(ERROR), "  ", Style::new().fg(ERROR), (0, Style::new()), &found);
                 words.extend(found.into_iter().map(|(place, click)| (start..rows.len(), place, click)));
+            } else if text.starts_with("◇ ") {
+                // Whose answer this is, or what one AI says to the other: "◇ Claude → Codex: …", in the colour of who says it.
+                let colour = ai_colour(if text.starts_with("◇ Codex") { Ai::Codex } else { Ai::Claude });
+                let name = text.split_once(':').map_or(text.as_str(), |(name, _)| name).len();
+                push_places(&mut rows, text, width, Span::from("▎ ").fg(colour), "  ", Style::new().fg(TEXT), (name, Style::new().fg(colour).bold()), &[]);
             } else if *color == ACCENT {
                 // Notices from Velora itself (welcome, mode changes) get Claude's salmon bar.
                 let start = rows.len();
@@ -740,14 +757,17 @@ impl App {
             let light = frame_number % (word.chars().count() + 8);
             // The space after the spinner changes colour each frame so it is always redrawn: some
             // spinner shapes come from a wider fallback font and would leave a sliver in that cell.
+            // Both work? Then each one has its own colour.
+            let (colour, light_colour) = if self.both_work() && self.asked == Ai::Codex { (CODEX, TEXT) } else if self.both_work() { (CLAUDE, SHIMMER) } else { (ACCENT, SHIMMER) };
             let mut spans = vec![
-                Span::from(spin.to_string()).fg(ACCENT),
-                Span::from(" ").fg(if frame_number % 2 == 0 { ACCENT } else { DIM }),
+                Span::from(spin.to_string()).fg(colour),
+                Span::from(" ").fg(if frame_number % 2 == 0 { colour } else { DIM }),
             ];
             spans.extend(word.chars().enumerate().map(|(i, letter)| {
-                Span::from(letter.to_string()).fg(if i.abs_diff(light) <= 1 { SHIMMER } else { ACCENT })
+                Span::from(letter.to_string()).fg(if i.abs_diff(light) <= 1 { light_colour } else { colour })
             }));
-            spans.push(Span::from(format!(" ({}s · ↓ {} tokens)", elapsed.as_secs(), short_number(self.tokens.total()))).fg(DIM));
+            let who = if self.both_work() { format!("{} · ", self.asked.name()) } else { String::new() };
+            spans.push(Span::from(format!(" ({who}{}s · ↓ {} tokens)", elapsed.as_secs(), short_number(self.tokens.total()))).fg(DIM));
             rows.push(Line::from(spans));
             rows.push(Line::from(format!("  └  Tip: {}", TIPS[self.history.len() % TIPS.len()])).fg(DIM));
         }
@@ -758,10 +778,11 @@ impl App {
         if let Some(other) = self.other.as_ref().filter(|other| other.asking) {
             let (time, tokens) = (other.ai_started.elapsed(), short_number(other.tokens.total()));
             let spin = SPINNER[(time.as_millis() / 180) as usize % SPINNER.len()];
+            let colour = ai_colour(other.asked);
             rows.push(Line::from(vec![
-                Span::from(spin.to_string()).fg(BLUE),
-                Span::from(" ").fg(if time.as_millis() / 180 % 2 == 0 { BLUE } else { DIM }), // (redrawn, like above)
-                Span::from(format!("{} works too…", other.asked.name())).fg(BLUE),
+                Span::from(spin.to_string()).fg(colour),
+                Span::from(" ").fg(if time.as_millis() / 180 % 2 == 0 { colour } else { DIM }), // (redrawn, like above)
+                Span::from(format!("{} works too…", other.asked.name())).fg(colour),
                 Span::from(format!(" ({}s · ↓ {tokens} tokens)", time.as_secs())).fg(DIM),
             ]));
             rows.extend(other.agents.lines(width));
@@ -871,9 +892,11 @@ impl App {
                 let locked = crate::plan::locked(name); // grey: this plan can't use it
                 let about = if picker.pick == Pick::Effort { about.as_str() } else { "" }; // a model is just its name
                 let color = |normal| if locked { GREY } else if picked { BLUE } else { normal };
+                // Who should answer: each one in its own colour.
+                let name_color = if picker.pick == Pick::Who && i < 2 { ai_colour([Ai::Claude, Ai::Codex][i]) } else { color(TEXT) };
                 lines.push(Line::from(vec![
                     Span::from(if picked { "  › " } else { "    " }).fg(BLUE),
-                    Span::from(format!("{:<4}{name:<14}", format!("{}.", i + 1))).fg(color(TEXT)),
+                    Span::from(format!("{:<4}{name:<14}", format!("{}.", i + 1))).style(if picked { Style::new().fg(name_color).bold() } else { Style::new().fg(name_color) }),
                     Span::from(about).fg(color(DIM)),
                 ]));
             }
@@ -1029,7 +1052,14 @@ impl App {
             spans.push(Span::from("  · ↑/↓ choose · Enter confirm · Esc cancel").fg(DIM));
         } else if self.asking || self.running.is_some() {
             if self.asking {
-                spans.push(Span::from(format!("  ● asking {}…", self.workers())).fg(ACCENT).bold());
+                if self.both_work() {
+                    spans.push(Span::from("  ● asking ").fg(TEXT));
+                    spans.push(Span::from("Claude").fg(CLAUDE).bold());
+                    spans.push(Span::from(" and ").fg(TEXT));
+                    spans.push(Span::from("Codex").fg(CODEX).bold());
+                } else {
+                    spans.push(Span::from(format!("  ● asking {}…", self.asked.name())).fg(ACCENT).bold());
+                }
             }
             if self.running.is_some() {
                 spans.push(Span::from("  ● running…").fg(ACCENT).bold());
@@ -1060,7 +1090,7 @@ impl App {
 
         // Codex is blue, not Claude's salmon: in codex mode, and while it answers or asks you something.
         let busy = self.asking || self.question.is_some() || self.approval.is_some();
-        if if busy { self.asked == Ai::Codex } else { self.mode == Mode::Codex } {
+        if if self.both_work() && !self.needs_you() { false } else if busy { self.asked == Ai::Codex } else { self.mode == Mode::Codex } {
             codex_blue(frame);
         }
         paint(&self.theme, frame);

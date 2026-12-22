@@ -41,7 +41,6 @@ class Term:
     def __init__(self, *command):
         self.screen = pyte.Screen(COLUMNS, ROWS)
         self.stream = pyte.ByteStream(self.screen)
-        self.raw = b""
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(home)
@@ -58,8 +57,10 @@ class Term:
                 return
             if not data:
                 return
-            self.raw += data
-            self.stream.feed(data)
+            # What pyte doesn't do, but every real terminal does: a clean second screen, and saying where the cursor is.
+            self.stream.feed(data.replace(b"\x1b[?1049h", b"\x1b[2J\x1b[H"))
+            if b"\x1b[6n" in data:
+                self.send(f"\x1b[{self.screen.cursor.y + 1};{self.screen.cursor.x + 1}R")
 
     def text(self):
         return "\n".join(line.rstrip() for line in self.screen.display).strip("\n")

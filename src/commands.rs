@@ -671,7 +671,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 51] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 52] = [
+    ("2.5.2", &["The brown logo is back. Only the dev theme has the grey one with a white >_"]),
     ("2.5.1", &["The logo is now grey with a white >_"]),
     ("2.5.0", &[
         "Claude and ChatGPT can work at the same time. ask lets you pick one, or both as a team",

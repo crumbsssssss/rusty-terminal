@@ -119,6 +119,8 @@ struct App {
     approval: Option<approve::Approval>, // Claude wants to change a file: the Yes/No card
     approvals_waiting: Vec<approve::Approval>, // it asked more at once: these come after
     agents: agents::Agents, // the helper agents of the answer, and what they said
+    past_agents: Vec<agents::Agent>, // the ones of older answers
+    viewing: Option<String>, // the agent whose page is open
     undo: undo::Undo, // what the AIs changed in your files
     question_waiting: Option<question::Card>, // its question came while you were typing
     ai_running: Option<Running>, // Claude or Codex; `running` is your own command, next to it
@@ -224,6 +226,8 @@ impl App {
             answer_open: false,
             waiting_messages: Default::default(),
             agents: Default::default(),
+            past_agents: Vec::new(),
+            viewing: None,
             run_next: None,
             talk_read: 0,
             other: None,
@@ -548,6 +552,10 @@ impl App {
                 self.picker_key(key.code);
                 continue;
             }
+            if key.code == KeyCode::Esc && self.viewing.is_some() && self.search.is_none() {
+                self.view(None);
+                continue;
+            }
             self.typed_at = Some(Instant::now());
             // Ctrl+R searches the commands you typed before, newest first, like in PowerShell.
             if ctrl && key.code == KeyCode::Char('r') {
@@ -654,6 +662,7 @@ impl App {
                 KeyCode::Enter if !self.listeners(&self.input).is_empty() => {
                     let text = std::mem::take(&mut self.input);
                     self.cursor = 0;
+                    self.view(None);
                     self.history.push(text.clone());
                     self.history_pos = self.history.len();
                     self.mail_may_go();
@@ -664,7 +673,7 @@ impl App {
                 KeyCode::Enter => {
                     let line = std::mem::take(&mut self.input);
                     self.cursor = 0;
-                    self.scroll = 0;
+                    self.view(None);
                     // While a program runs, what you type is its input (e.g. a guess in the guessing game).
                     if let Some(running) = &mut self.running {
                         if line.starts_with('/') {
@@ -755,7 +764,7 @@ impl App {
 
     /// Shows and remembers a line you typed or clicked, right before it runs. (Gray, so a click on an old question never runs it.)
     fn start_line(&mut self, line: &str, question: bool) {
-        self.scroll = 0;
+        self.view(None);
         self.mail_may_go();
         self.history.push(line.to_string());
         self.history_pos = self.history.len();
@@ -909,7 +918,9 @@ impl App {
                     Click::SendNow(_) => {} // a card is open: answer it first
                     Click::Unsend(i) => self.waiting_messages.remove(i),
                     Click::Update => self.run_next = Some("update".into()),
+                    Click::Agent(name) => self.view(name),
                     Click::Undo => {
+                        self.view(None);
                         self.say("> undo", Color::White);
                         self.undo(true);
                     }
@@ -919,6 +930,7 @@ impl App {
                         }
                     }
                     Click::AskAbout(error) => {
+                        self.view(None);
                         self.say("> ask about this error", Color::White);
                         self.ask_either(&format!("{}\n\n{error}", ABOUT_ERROR.replace("Rust", self.language())));
                     }

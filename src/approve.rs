@@ -88,7 +88,7 @@ impl Approval {
     }
 
     /// The change itself: new lines green with +, removed lines red with -.
-    fn preview(&self) -> Vec<(String, Color)> {
+    pub(crate) fn preview(&self) -> Vec<(String, Color)> {
         let green = Color::Rgb(110, 200, 120);
         let red = Color::Rgb(255, 107, 128);
         match self.tool.as_str() {

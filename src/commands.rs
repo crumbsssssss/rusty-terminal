@@ -103,7 +103,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("undo", "", "Take back what Claude or Codex changed in your files"),
     ("redo", "", "Make that change again after undo"),
     ("why", "", "Explains your last error simply, without fixing it for you"),
-    ("agents", "TASK", "A few agents work on it together; alone it shows what they said"),
+    ("agents", "TASK", "A few agents work on it together; click one to see its work"),
     ("newchat", "", "Start a new chat (it forgets the old one)"),
     ("ultracode", "on/off", "Turn Ultracode on or off"),
     ("fastmode", "on/off", "Turn fast mode on or off"),
@@ -658,7 +658,11 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 58] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 59] = [
+    ("2.7.0", &[
+        "Click an agent to see its whole chat and everything it does: what it was told, what it reads and runs, and what comes out",
+        "It works while the agents are busy and after they're done. Esc goes back",
+    ]),
     ("2.6.4", &["No more emojis", "The book command is gone"]),
     ("2.6.3", &["The bottom line only shows what you have: no Codex, no ChatGPT model; no Claude, no Claude model; neither, no effort"]),
     ("2.6.2", &["The model names in the bottom line are grey, like the rest of it"]),

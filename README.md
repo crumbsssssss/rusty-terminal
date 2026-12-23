@@ -52,7 +52,7 @@ On Linux and macOS, `~/.local/bin/velora --uninstall` removes it again.
 - Shift+Tab (or a click on the mode) goes through rust mode, python mode, claude mode and codex mode (only the ones you have). In claude and codex mode you just type to talk
 - Claude and Codex ask before they change a file or run a command, and `undo` takes the change back (`redo` makes it again). You can run other commands while they work; Esc twice stops them
 - Claude and Codex can work at the same time: ask one while the other is busy, or pick **Both**. They can send each other messages, and you see them (`Claude → Codex: …`)
-- `agents TASK` lets Claude or Codex put a few helper agents on a task at the same time. You see what each one does, and what they and the AI say to each other
+- `agents TASK` lets Claude or Codex put a few helper agents on a task at the same time. You see what each one does, and what they and the AI say to each other. Click one to open its page, with its whole chat and all its work
 - Just type while they're busy to say more (no `ask` needed): it waits and goes when the answer is done. **send now** stops the answer and sends that one right away
 - Click a command to run it (in the Tab list, `help`, an answer, or one you ran before), and click any link, file or folder to open it
 - Ctrl+R history search, a first-time guide (`guide`), `changelog` and `credits`

@@ -30,6 +30,8 @@ const ON_BLUE: Color = Color::Rgb(18, 18, 28); // selected text: dark letters on
 const CODE: Color = Color::Rgb(140, 150, 205); // code blocks in Claude's answers
 // Not shown as is: marks output lines that are Claude's answer (askclaude), which get Claude's look.
 pub const ANSWER: Color = Color::Rgb(221, 221, 221);
+// The same for what an agent does, on its page.
+pub const WORK: Color = Color::Rgb(222, 222, 222);
 
 /// The themes, as (name, what it looks like). `theme NAME` picks one.
 pub(crate) const THEMES: [(&str, &str); 17] = [
@@ -434,6 +436,7 @@ pub(crate) enum Click {
     Command(String),  // a command that needs something from you: only type it
     File(String),     // a place in an error, like "src/main.rs:4:20": open it in VS Code
     AskAbout(String), // the "ask Claude" line under an error: Claude explains that error
+    Agent(Option<String>), // a helper agent: open its page. None: back to your chat
     Mode,             // rust mode / claude mode: switch to the other one
     ApprovalPage(usize), // another page of that card
     Undo,             // the "Changed 2 files" line after an answer: takes that back
@@ -658,17 +661,34 @@ impl App {
             self.clickable.push((name.intersection(text), Click::Mode)); // the mode's name up here too
         }
 
+        // An agent's page: who it is at the top, then its own chat in place of yours.
+        let viewed = self.viewed().map(|agent| agent.title());
+        let on_page = viewed.is_some();
+        let output = Rect { y: output.y + if on_page { 2.min(output.height - 1) } else { 0 }, height: if on_page { output.height.saturating_sub(2).max(1) } else { output.height }, ..output };
+        if let Some(title) = viewed {
+            let row = Rect { y: output.y.saturating_sub(2), height: 1, ..output };
+            frame.render_widget(title, row);
+            self.clickable.push((Rect { width: 14.min(row.width), ..row }, Click::Agent(None)));
+        }
+        let shown_lines = self.viewed().map_or(&self.lines, |agent| &agent.log);
+
         // Output, styled like Claude Code: commands on a gray band, their output under a "└".
         let width = output.width as usize;
         let mut rows: Vec<Line<'static>> = Vec::new();
-        let mut first_output = false; // the next output line is the first one after a command
+        let mut first_output = on_page; // the next output line is the first one after a command
         let mut in_code = false; // inside a ``` code block of Claude's answer
         let mut click_rows = Vec::new(); // (row, what a click does): commands you ran
         let mut problem = Vec::new(); // the error lines of the block being drawn
         let commands = crate::commands::clickable(self.python);
         let mut listing: Option<(String, usize)> = None; // the folder ls is showing, and the column of its names
         let mut words = Vec::new(); // (its rows, text, click): commands, links and files in a line
-        for (text, color) in &self.lines {
+        let mut before = Color::Reset; // the colour of the line above
+        for (text, color) in shown_lines {
+            if on_page && *color == ANSWER && before != ANSWER && !rows.is_empty() {
+                rows.push(Line::from(""));
+                first_output = true; // each message of an agent gets its own "●"
+            }
+            let above = std::mem::replace(&mut before, *color);
             if is_problem(text, *color) {
                 problem.push(text.clone());
             } else {
@@ -677,23 +697,39 @@ impl App {
             if text.starts_with("  ↑ Velora v") {
                 click_rows.push((rows.len(), Click::Update));
             }
-            if text.starts_with("◆ ") {
-                click_rows.push((rows.len(), Click::Run("agents".into())));
+            if *color == ACCENT && text.starts_with(['◆', '◇']) {
+                match self.agent_in(text) {
+                    Some(agent) => click_rows.push((rows.len(), Click::Agent(Some(agent)))),
+                    None if text.starts_with('◆') => click_rows.push((rows.len(), Click::Run("agents".into()))),
+                    None => {}
+                }
             }
             if text.starts_with("  ← Changed ") {
                 click_rows.push((rows.len(), Click::Undo));
             }
-            if let Some(command) = text.strip_prefix("> ") {
+            if *color == WORK {
+                // What an agent does: "● Read one.rs", and what comes out goes under it.
+                let start = rows.len();
+                if above != WORK && start > 0 {
+                    rows.push(Line::from(""));
+                }
+                let found = places_in(text);
+                push_places(&mut rows, text, width, Span::from(if above == WORK { "  " } else { "● " }).fg(BLUE), "  ", Style::new().fg(TEXT).bold(), (0, Style::new()), &found);
+                words.extend(found.into_iter().map(|(place, click)| (start..rows.len(), place, click)));
+                (first_output, in_code) = (true, false);
+            } else if let Some(command) = text.strip_prefix("> ").filter(|_| [Color::White, Color::Gray].contains(color)) {
                 if !rows.is_empty() {
                     rows.push(Line::from("")); // a gap between one command and the next
                 }
                 // A command runs again. Old questions, Python code and PowerShell lines are only typed again.
                 let again = (*color != Color::Gray).then(|| crate::commands::click_on(command, &commands, true)).flatten();
-                click_rows.push((rows.len(), again.unwrap_or(Click::Command(command.to_string()))));
+                if !on_page {
+                    click_rows.push((rows.len(), again.unwrap_or(Click::Command(command.to_string()))));
+                }
                 let style = Style::new().fg(Color::White).bg(COMMAND_BG).bold();
                 // Pasted code has more lines. The first ones are enough to know which code it was.
                 let count = command.split('\n').count();
-                let shown = if count > 12 { 10 } else { count };
+                let shown = if count > 12 && !on_page { 10 } else { count };
                 for (i, line) in command.split('\n').take(shown).enumerate() {
                     push_wrapped(&mut rows, line, width, Span::styled(if i == 0 { "› " } else { "  " }, style), "  ", style, (0, style));
                 }
@@ -769,21 +805,25 @@ impl App {
         // While an AI works: "✻ Pondering… (12s · ↓ 340 tokens)" and a tip under it. Both work? Then each has its own, in its own colour.
         let both = self.both_work();
         let look = |ai: Ai| if !both { (ACCENT, SHIMMER) } else if ai == Ai::Claude { (CLAUDE, SHIMMER) } else { (CODEX, TEXT) };
-        if self.asking {
+        if self.asking && !on_page {
             let who = if both { format!("{} · ", self.asked.name()) } else { String::new() };
             rows.push(Line::from(""));
             rows.push(thinking(&who, look(self.asked), self.ai_started.elapsed(), self.tokens.total(), self.history.len()));
             rows.push(Line::from(format!("  └  Tip: {}", TIPS[self.history.len() % TIPS.len()])).fg(DIM));
+            click_rows.extend(self.agents.names().enumerate().map(|(i, name)| (rows.len() + 2 + i, Click::Agent(Some(name.into())))));
             rows.extend(self.agents.lines(width, look(self.asked).0));
         }
-        if let Some(other) = self.other.as_ref().filter(|other| other.asking) {
+        if let Some(other) = self.other.as_ref().filter(|other| other.asking && !on_page) {
             rows.push(Line::from(""));
             rows.push(thinking(&format!("{} · ", other.asked.name()), look(other.asked), other.ai_started.elapsed(), other.tokens.total(), self.history.len() + 5));
+            click_rows.extend(other.agents.names().enumerate().map(|(i, name)| (rows.len() + 2 + i, Click::Agent(Some(name.into())))));
             rows.extend(other.agents.lines(width, look(other.asked).0));
         }
         let (waiting, clicks) = self.waiting_messages.lines(self.asking.then(|| self.waiting_messages.next_for().unwrap_or(self.asked)), width);
-        words.extend(clicks.into_iter().map(|(i, word, click)| (rows.len() + i..rows.len() + i + 1, word.to_string(), click)));
-        rows.extend(waiting);
+        if !on_page {
+            words.extend(clicks.into_iter().map(|(i, word, click)| (rows.len() + i..rows.len() + i + 1, word.to_string(), click)));
+            rows.extend(waiting);
+        }
 
         // Show the newest rows, or older ones when scrolled up. `scroll` counts rows from the bottom.
         let visible = output.height as usize;

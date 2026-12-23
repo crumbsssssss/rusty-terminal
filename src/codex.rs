@@ -407,7 +407,8 @@ impl App {
         self.answer_end = self.lines.len();
         self.allow_changes = false;
         self.approvals_waiting.clear();
-        self.agents = Default::default();
+        let old = std::mem::take(&mut self.agents);
+        self.keep_agents(old);
         self.asking = true; // ui.rs shows the "* Thinking…" line until the answer is done
         self.answer_open = false;
         self.tokens = TokenCount::default();

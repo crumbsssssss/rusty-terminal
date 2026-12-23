@@ -112,6 +112,9 @@ impl App {
             return !self.ai_busy();
         }
         if self.asking {
+            if let Some(old) = self.other.take() {
+                self.keep_agents(old.agents);
+            }
             self.other = Some(Box::new(Answer {
                 asked: who,
                 asking: false,
@@ -140,7 +143,10 @@ impl App {
     pub(crate) fn pick_front(&mut self) {
         let Some(other) = &self.other else { return };
         if !other.asking && !other.needs_you() {
-            self.other = None; // it's done
+            // It's done. You can still open its agents' pages.
+            if let Some(old) = self.other.take() {
+                self.keep_agents(old.agents);
+            }
         } else if !self.needs_you() && (other.needs_you() || !self.asking) {
             self.swap_ais();
         }

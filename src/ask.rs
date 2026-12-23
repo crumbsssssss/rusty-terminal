@@ -617,6 +617,8 @@ impl App {
             if fast_on {
                 claude.arg("--settings").arg(&fast);
             }
+            // Its agents' own messages too, for their pages. (An older Claude Code doesn't know this, and goes on without.)
+            claude.env("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
             claude.env("FORCE_COLOR", "0").current_dir(&folder);
             crate::runner::spawn(claude)
         };
@@ -661,6 +663,9 @@ impl App {
             results.for_each(|call| self.undo.command_done(call));
         }
         self.claude_agents(&json);
+        if json["parent_tool_use_id"].is_string() {
+            return; // an agent's own message is not the answer
+        }
         // The answer is done: close Claude's input so it ends. Not while its agents work: they report back first.
         if json["type"] == "result"
             && (json["is_error"] == true || !self.agents.working())

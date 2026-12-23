@@ -1,4 +1,4 @@
-//! Velora's logo, ">_" on a rounded tile in the theme's colours (or your own picture, with
+//! Velora's logo, a ">_" full of code on a rounded tile in the theme's colours (or your own picture, with
 //! "logo FILE"): as a small picture at the top of the screen (a "sixel" image) and as the
 //! Windows icon of the shortcuts.
 
@@ -36,6 +36,18 @@ fn colours(theme: &str) -> ([u8; 3], [u8; 3], [u8; 3]) {
     (light, dark, mark)
 }
 
+/// The code logo's colours for a theme: (tile, between the letters, the letters, the thin line around the ">_").
+fn code_colours(theme: &str) -> [[u8; 3]; 4] {
+    if theme == "default" {
+        return [[20, 11, 7], [74, 40, 20], [255, 179, 143], [238, 133, 90]];
+    }
+    let (light, dark, mark) = colours(theme);
+    if theme == "dev" || crate::mytheme::of(theme).is_some() {
+        return [dark, mix(dark, mark, 0.2), mark, mark]; // exactly your two colours
+    }
+    [mix([0; 3], dark, 0.12), mix([0; 3], dark, 0.45), mix(light, [255; 3], 0.4), light]
+}
+
 /// The shapes, on a 512 x 512 grid: a rounded square tile, and the ">_": Velora's V
 /// on its side (by its corners), then a bar.
 fn in_tile(x: f32, y: f32) -> bool {
@@ -43,8 +55,21 @@ fn in_tile(x: f32, y: f32) -> bool {
     (x - cx).powi(2) + (y - cy).powi(2) <= 116.0 * 116.0
 }
 
+const V: [(f32, f32); 7] = [(108.7, 374.9), (108.7, 300.0), (201.2, 256.0), (108.7, 212.0), (108.7, 137.1), (302.5, 231.1), (302.5, 280.9)];
+const BAR: [(f32, f32); 4] = [(263.8, 325.0), (403.3, 325.0), (403.3, 374.9), (263.8, 374.9)];
+
+/// Is this spot at most `wide` from the outline of the ">_"?
+fn on_edge(x: f32, y: f32, wide: f32) -> bool {
+    [&V[..], &BAR[..]].iter().any(|shape| {
+        (0..shape.len()).any(|i| {
+            let ((ax, ay), (bx, by)) = (shape[i], shape[(i + 1) % shape.len()]);
+            let along = (((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax).powi(2) + (by - ay).powi(2))).clamp(0.0, 1.0);
+            (x - ax - along * (bx - ax)).hypot(y - ay - along * (by - ay)) <= wide
+        })
+    })
+}
+
 fn on_mark(x: f32, y: f32, size: usize) -> bool {
-    const V: [(f32, f32); 7] = [(108.7, 374.9), (108.7, 300.0), (201.2, 256.0), (108.7, 212.0), (108.7, 137.1), (302.5, 231.1), (302.5, 280.9)];
     // In the smallest icon the "_" is two whole pixels thick, or it would nearly disappear.
     let bar = if size <= 16 { 320.0..384.0 } else { 325.0..374.9 };
     if (263.8..403.3).contains(&x) && bar.contains(&y) {
@@ -162,7 +187,41 @@ pub(crate) fn pixels(theme: &str, size: usize) -> Vec<[u8; 4]> {
     if let Some(picture) = own() {
         return resize(&picture, size);
     }
-    draw(theme, size, |x, y| on_mark(x, y, size))
+    code_logo(theme, size)
+}
+
+/// The ">_" cut out of code. Too small for letters? Then it's plain.
+fn code_logo(theme: &str, size: usize) -> Vec<[u8; 4]> {
+    let [tile, between, letters, line] = code_colours(theme);
+    // Pictures of code, one byte per pixel: small letters for a big logo, big ones for a small logo.
+    let (code, wide): (&[u8], usize) = if size > 128 { (include_bytes!("../assets/code-big.bin"), 256) } else { (include_bytes!("../assets/code-small.bin"), 128) };
+    const SAMPLES: usize = 4;
+    const ZOOM: f32 = 1.28; // the mark fills more of the tile, so there's room for letters
+    let mut out = Vec::with_capacity(size * size);
+    for i in 0..size * size {
+        let (mut inside, mut sum) = (0, [0u32; 3]);
+        for k in 0..SAMPLES * SAMPLES {
+            let at = |pixel: usize, k: usize| (pixel as f32 + (k as f32 + 0.5) / SAMPLES as f32) * 512.0 / size as f32;
+            let (x, y) = (at(i % size, k % SAMPLES), at(i / size, k / SAMPLES));
+            if !in_tile(x, y) {
+                continue;
+            }
+            let (mx, my) = ((x - 256.0) / ZOOM + 256.0, (y - 256.0) / ZOOM + 256.0);
+            let colour = if !on_mark(mx, my, size) {
+                tile
+            } else if size <= 24 || on_edge(mx, my, 512.0 / ZOOM / size.min(170) as f32) {
+                line
+            } else {
+                let spot = |v: f32| v as usize * wide / 512;
+                mix(between, letters, code[spot(y) * wide + spot(x)] as f32 / 255.0)
+            };
+            inside += 1;
+            (0..3).for_each(|c| sum[c] += colour[c] as u32);
+        }
+        let [r, g, b] = sum.map(|c| (c / inside.max(1)) as u8);
+        out.push([r, g, b, (inside * 255 / (SAMPLES * SAMPLES) as u32) as u8]);
+    }
+    out
 }
 
 /// Velora community's logo, the same way.
@@ -311,10 +370,10 @@ pub(crate) fn icon_path(theme: &str) -> std::path::PathBuf {
             std::hash::Hash::hash(&picture, &mut hasher);
             format!("own-{:x}", std::hash::Hasher::finish(&hasher))
         }
-        None if let Some(own) = crate::mytheme::of(theme) => format!("{theme}-{}-prompt", crate::mytheme::tag(own)),
-        None if theme == "default" => "brown-prompt".into(), // a new name, so shortcuts that 2.5.1 made grey turn brown again
-        None if theme == "dev" => "grey-prompt".into(),
-        None => format!("{theme}-prompt"), // the names without "-prompt" had the V
+        None if let Some(own) = crate::mytheme::of(theme) => format!("{theme}-{}-code", crate::mytheme::tag(own)),
+        None if theme == "default" => "default-code".into(),
+        None if theme == "dev" => "grey-code".into(),
+        None => format!("{theme}-code"), // a new name for each new logo, so Windows shows it
     };
     crate::commands::data_dir().join("icons").join(format!("{name}.ico"))
 }
@@ -512,9 +571,12 @@ mod tests {
     fn draws_the_prompt_and_shrinks_a_picture() {
         let logo = pixels("default", 64);
         let at = |x: usize, y: usize| logo[y * 64 + x];
-        assert_eq!(at(15, 20), [245, 230, 200, 255]); // on the top arm of the ">"
-        assert_eq!(at(42, 44), [245, 230, 200, 255]); // on the "_"
-        assert_eq!(at(15, 32), [59, 36, 22, 255]); // between the arms: the tile
+        let [tile, between, letters, _] = code_colours("default").map(|c| c.map(i32::from));
+        assert_eq!(at(9, 32), [20, 11, 7, 255]); // between the arms: the tile
+        // Inside the ">" are both letters and the colour between them.
+        let near = |want: [i32; 3]| (24..40).any(|x| (28..36).any(|y| (0..3).all(|i| (at(x, y)[i] as i32 - want[i]).abs() < 40)));
+        assert!(near(between) && near(letters) && !near(tile));
+        assert_eq!(pixels("default", 16)[8 * 16 + 8][..3], [238, 133, 90]); // too small for letters: plain
         assert_eq!(at(0, 0)[3], 0); // outside the round corner
         // A picture that is red (blue, green, red, solid) on the left and see-through on the right.
         let picture: Vec<u8> = (0..PICTURE * PICTURE).flat_map(|i| if i % PICTURE < PICTURE / 2 { [0, 0, 255, 255] } else { [0; 4] }).collect();

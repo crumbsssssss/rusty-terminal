@@ -1695,7 +1695,7 @@ mod tests {
         crate::plan::use_plan("max");
 
         // The logo in every theme, big, and the program's own icon.
-        for theme in ["default", "ocean", "matrix", "gold", "mine"] {
+        for (theme, _) in THEMES {
             std::fs::write(format!("previews/logo-{theme}.ico"), crate::logo::ico(theme)).unwrap();
         }
         std::fs::write("assets/velora.ico", crate::logo::ico("default")).unwrap();

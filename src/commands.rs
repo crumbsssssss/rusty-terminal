@@ -658,7 +658,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 59] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 60] = [
+    ("2.8.0", &["A new logo: the >_ is now made of code", "It changes colour with your theme, in the terminal, on the taskbar and on the desktop"]),
     ("2.7.0", &[
         "Click an agent to see its whole chat and everything it does: what it was told, what it reads and runs, and what comes out",
         "It works while the agents are busy and after they're done. Esc goes back",

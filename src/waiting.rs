@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn send_now_sends_only_that_one() {
         let mut app = App::new();
-        app.asking = true;
+        (app.asking, app.asked) = (true, Ai::Claude);
         for text in ["one", "two", "three"] {
             app.ask_who(Ai::Claude, text); // busy, so it waits
         }

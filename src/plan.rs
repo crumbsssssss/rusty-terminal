@@ -133,7 +133,7 @@ pub(crate) fn congrats_lines(plan: &str) -> (String, Vec<Line<'static>>) {
         Line::from(vec![Span::from("  ✓ ").fg(BLUE), Span::from(format!("{what:<16}")).fg(TEXT).bold(), Span::from(how.to_string()).fg(Color::Rgb(136, 136, 136))])
     };
     let lines = vec![
-        Line::from(vec![Span::from("  Congratulations! You have ").fg(TEXT).bold(), Span::from(name(plan)).fg(ACCENT).bold(), Span::from(" 🎉").fg(TEXT)]),
+        Line::from(vec![Span::from("  Congratulations! You have ").fg(TEXT).bold(), Span::from(name(plan)).fg(ACCENT).bold(), Span::from("!").fg(TEXT)]),
         Line::from(format!("  That's {extra}. Everything below is now on in Velora:")).fg(Color::Rgb(136, 136, 136)),
         Line::from(""),
         benefit("ask", "ask Claude anything about Rust; it sees your screen"),

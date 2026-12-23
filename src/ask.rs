@@ -51,7 +51,7 @@ pub(crate) const EFFORTS: [(&str, &str); 5] = [
 
 /// The first words Claude gets with every question.
 const INSTRUCTION: &str = "You help a Rust beginner inside their Rust terminal. Look at the screen and their files, \
-     point out the issues simply, and help them fix them step by step without writing whole programs for them unless asked. \
+     point out the issues simply, and help them fix them step by step without writing whole programs for them unless asked. Don't use emojis, only the ❓ described below. \
      If they ask you to make or change a project, you may create and edit files: they approve each change. \
      If they ask for agents or subagents, start them: they see what you and the agents say to each other.";
 

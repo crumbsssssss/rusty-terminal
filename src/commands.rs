@@ -15,15 +15,6 @@ pub(crate) use crate::os::home;
 use crate::os::WINDOWS;
 use crate::ui::{ACCENT, BLUE, Click, ERROR, TEXT};
 
-// Places the Rust Academy book may be; `book` opens the first one that exists.
-fn books() -> [PathBuf; 2] {
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join(r"AppData\Local"));
-    [
-        home().join("rust-practice").join("rust-academy").join("index.html"),
-        local.join(r"Claude-Data\anthropicpbc.claude_fnn82j28hfe8t\scratch-workspaces\052b051d-034b-4a6e-9309-2856ce7addbb\8f58921a-714f-4192-9123-5f025aa4a27a\scratch-2026-12-17-efb5f0\rust-academy\index.html"),
-    ]
-}
-
 /// Commands that just run a program: (what you type, what it runs, usage line if it needs an argument).
 /// Anything typed after the command goes on the end, so `run -- 5` runs `cargo run -- 5`.
 const PROGRAMS: [(&str, &str, Option<&str>); 21] = [
@@ -57,7 +48,6 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("clear", "", "Clear the screen"),
     ("exit", "", "Close Velora Terminal"),
     ("quit", "", "Close Velora Terminal"),
-    ("book", "", "Open your Rust Academy book"),
     ("claude", "", "Open Claude Code here (type rust there to come back)"),
     ("remote", "on/off", "Use Claude from your phone or claude.ai (Velora stays open)"),
     ("claudemode", "", "Same as claude"),
@@ -218,7 +208,7 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
 /// Rust's own commands, which python mode doesn't have.
 pub(crate) fn is_rust_only(name: &str) -> bool {
     let word = name.split(' ').next().unwrap_or("");
-    let tools = ["book", "cargo", "rustc", "rustup", "rustdoc", "rustfmt", "cargo-clippy"];
+    let tools = ["cargo", "rustc", "rustup", "rustdoc", "rustfmt", "cargo-clippy"];
     tools.contains(&word) || (!["git", "pwd"].contains(&word) && PROGRAMS.iter().any(|(program, _, _)| *program == word))
 }
 
@@ -334,7 +324,6 @@ pub(crate) const HELP: &[&str] = &[
     "  tree              show which crates use which (cargo update gets newer ones)",
     "Rust itself:",
     "  version  rustup   show your Rust version, or update Rust",
-    "  book              open your Rust Academy book",
     "  python            go to python mode (Shift+Tab goes round)",
     "Claude and ChatGPT:",
     "  claude            open Claude Code (type rust there to come back)",
@@ -413,7 +402,6 @@ pub(crate) enum Action {
     PythonCode(String), // a line of Python itself
     /// Just a line to show, e.g. why this can't work here.
     Say(String),
-    Book,
     Codex,
     /// A question, answered in Velora's output. None: whoever you picked a model of.
     Ask(Option<Ai>, String),
@@ -453,7 +441,6 @@ pub(crate) fn parse(input: &str) -> Action {
         "remote" | "remotecontrol" => return Action::Remote(arg != "off"),
         "rust" => return Action::Rust,
         "python" | "pythonmode" if arg.is_empty() => return Action::Python,
-        "book" => return Action::Book,
         "cd" => return Action::Cd(arg.trim_matches(['"', '\'']).to_string()),
         "askclaude" | "askcodex" | "ask" if arg.is_empty() => return Action::Usage("ask QUESTION   e.g. ask what does &mut mean?"),
         "ask" => return Action::Ask(None, arg.to_string()),
@@ -671,7 +658,8 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 57] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 58] = [
+    ("2.6.4", &["No more emojis", "The book command is gone"]),
     ("2.6.3", &["The bottom line only shows what you have: no Codex, no ChatGPT model; no Claude, no Claude model; neither, no effort"]),
     ("2.6.2", &["The model names in the bottom line are grey, like the rest of it"]),
     ("2.6.1", &[
@@ -962,14 +950,6 @@ impl App {
             Action::Note(text) => match append_note(Path::new(NOTES), &text) {
                 Ok(()) => self.say(&format!("Added to {NOTES}: - {text}"), ACCENT),
                 Err(e) => self.say(&format!("Could not write {NOTES}: {e}"), Color::LightRed),
-            },
-            Action::Book => match books().iter().find(|path| path.exists()) {
-                Some(path) if WINDOWS => self.shell(&format!("Start-Process {}", crate::os::quoted(&path.display().to_string()))),
-                Some(path) => self.shell(&format!("{} {}", if crate::os::MAC { "open" } else { "xdg-open" }, crate::os::quoted(&path.display().to_string()))),
-                None => {
-                    self.say("Could not find the Rust Academy book. Looked in:", Color::LightRed);
-                    books().iter().for_each(|path| self.say(&format!("  {}", path.display()), Color::LightRed));
-                }
             },
             Action::Cd(dir) => {
                 if let Err(e) = std::env::set_current_dir(cd_target(&dir)) {
@@ -1379,7 +1359,7 @@ mod tests {
 
     #[test]
     fn slash_is_optional() {
-        for (with, without) in [("/run", "run"), ("/help", "help"), ("/claude", "claude"), ("/book", "book")] {
+        for (with, without) in [("/run", "run"), ("/help", "help"), ("/claude", "claude")] {
             assert_eq!(parse(with), parse(without));
         }
         assert_eq!(parse("new hello"), Action::Shell("cargo new hello".into()));
@@ -1395,7 +1375,6 @@ mod tests {
         assert_eq!(parse("/claude"), Action::Claude);
         assert_eq!(parse("claudemode"), Action::Claude);
         assert_eq!(parse("/rust"), Action::Rust);
-        assert_eq!(parse("/book"), Action::Book);
         assert_eq!(parse("/run"), Action::Shell("cargo run".into()));
         assert_eq!(parse("/run -- 5"), Action::Shell("cargo run -- 5".into()));
         assert_eq!(parse("/new hello --lib"), Action::Shell("cargo new hello --lib".into()));

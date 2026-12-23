@@ -1268,6 +1268,7 @@ mod tests {
         };
         let mut app = App::new();
         app.mode = crate::Mode::Rust;
+        app.ai = Ai::Claude; // not the one you picked last
         let claude = app.model_name(Ai::Claude);
         assert_eq!(look(&mut app, 110, &claude).1, Some(Click::Setting(Pick::Model)));
         crate::codex::TEST_READY.set(true);

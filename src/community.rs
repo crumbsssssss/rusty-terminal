@@ -163,7 +163,7 @@ fn read_plugin(folder: &Path) -> Result<Vec<PluginCommand>, String> {
 }
 
 /// A word the shell itself knows, like dir, or one that Velora knows by another name.
-fn shell_word(name: &str) -> bool {
+pub(crate) fn shell_word(name: &str) -> bool {
     [
         "ls", "dir", "cat", "cp", "copy", "mv", "move", "rm", "del", "erase", "rd", "rmdir", "md", "mkdir", "ren", "echo", "type", "man", "ps", "kill", "sleep", "sort", "tee", "where", "select", "start", "set", "history",
         "wget", "curl", "iex", "iwr", "irm", "icm", "gc", "gci", "gm", "sc", "si", "sp", "sls", "ssh", "sudo", "if", "for", "foreach", "while", "function", "return", "param", "pushd", "popd", "chdir", "write", "compare", "diff", "export", "unset", "alias", "eval", "exec", "read", "trap", "test",
@@ -172,9 +172,9 @@ fn shell_word(name: &str) -> bool {
     .contains(&name)
 }
 
-/// Velora's own commands, in rust and python mode.
+/// Velora's own commands, in every language's mode.
 fn our_word(name: &str) -> bool {
-    crate::commands::COMMANDS.iter().chain(crate::python::COMMANDS).any(|(command, _, _)| *command == name)
+    crate::commands::COMMANDS.iter().chain(crate::python::COMMANDS).chain(crate::languages::ALL.iter().flat_map(|language| language.commands)).any(|(command, _, _)| *command == name)
 }
 
 /// A program on this computer.

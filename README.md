@@ -38,7 +38,7 @@ On Linux and macOS, `~/.local/bin/velora --uninstall` removes it again.
 
 - You need [Rust](https://rustup.rs). The Claude features (`ask`, `why`, Ask Claude) need [Claude Code](https://claude.com/claude-code) with a Claude Pro or Max plan. Without a paid plan, Velora opens your question in the free Claude app instead, where you can use Haiku and Sonnet.
 - The ChatGPT features (`askcodex`, codex mode) need [Codex](https://openai.com/codex) signed in with ChatGPT. Without it they stay hidden.
-- Python mode needs [Python](https://www.python.org/downloads/).
+- Python mode needs [Python](https://www.python.org/downloads/), JavaScript mode [Node.js](https://nodejs.org/en/download), Java mode a [JDK](https://adoptium.net), C# mode the [.NET SDK](https://dotnet.microsoft.com/download), and C++ mode a C++ compiler (on Windows the [Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)). You only need the ones you use.
 - Velora tells you when a new version is out. Type `update` to get it, or `downgrade` to go back to an older one.
 - Changed to another system? Type `downloads` to get Velora for it.
 
@@ -49,7 +49,7 @@ On Linux and macOS, `~/.local/bin/velora --uninstall` removes it again.
 - Click everything: past commands, the `-->` line of an error opens the file in VS Code
 - 17 themes (`theme`), one with your own colours; the desktop and taskbar icon follow the theme
 - `logo PICTURE` puts your own picture as the logo
-- Shift+Tab (or a click on the mode) goes through rust mode, python mode, claude mode and codex mode (only the ones you have). In claude and codex mode you just type to talk
+- Shift+Tab (or a click on the mode) goes through rust, python, javascript, java, c# and c++ mode, then claude and codex mode (if you have them). Each language works only in its own projects. In claude and codex mode you just type to talk
 - Claude and Codex ask before they change a file or run a command, and `undo` takes the change back (`redo` makes it again). You can run other commands while they work; Esc twice stops them
 - Claude and Codex can work at the same time: ask one while the other is busy, or pick **Both**. They can send each other messages, and you see them (`Claude → Codex: …`)
 - `agents TASK` lets Claude or Codex put a few helper agents on a task at the same time. You see what each one does, and what they and the AI say to each other. Click one to open its page, with its whole chat and all its work

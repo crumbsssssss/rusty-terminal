@@ -8,7 +8,7 @@ use std::process::Command;
 use ratatui::DefaultTerminal;
 use ratatui::style::Color;
 
-use crate::App;
+use crate::{App, Mode};
 use crate::ask::{Ai, Pick, any_ai};
 use crate::community::Tab;
 pub(crate) use crate::os::home;
@@ -54,6 +54,10 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("codex", "", "Open Codex here (type /quit there to come back)"),
     ("rust", "", "Come back to rust mode"),
     ("python", "", "Go to python mode: the same commands, for Python projects"),
+    ("javascript", "", "Go to javascript mode, for JavaScript projects"),
+    ("java", "", "Go to java mode, for Java projects"),
+    ("c#", "", "Go to c# mode, for C# projects"),
+    ("c++", "", "Go to c++ mode, for C++ projects"),
     ("cd", "FOLDER", "Go into a folder (cd .. goes back up)"),
     ("new", "NAME", "Make a new project"),
     ("run", "", "Build your project and start it"),
@@ -205,7 +209,7 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// Rust's own commands, which python mode doesn't have.
+/// Rust's own commands, which the other languages' modes don't have.
 pub(crate) fn is_rust_only(name: &str) -> bool {
     let word = name.split(' ').next().unwrap_or("");
     let tools = ["cargo", "rustc", "rustup", "rustdoc", "rustfmt", "cargo-clippy"];
@@ -213,21 +217,21 @@ pub(crate) fn is_rust_only(name: &str) -> bool {
 }
 
 /// The commands to show in this language: its own, the ones for everything, and your plugins'.
-pub(crate) fn list(python: bool) -> Vec<&'static Listed> {
-    list_with(python, if python { crate::python_words::WORDS } else { &[] })
+pub(crate) fn list(language: Mode) -> Vec<&'static Listed> {
+    list_with(language, if language == Mode::Python { crate::python_words::WORDS } else { &[] })
 }
 
 type Listed = (&'static str, &'static str, &'static str);
 
-fn list_with(python: bool, words: &'static [Listed]) -> Vec<&'static Listed> {
-    let own = if python { crate::python::COMMANDS } else { &[] };
-    let shared = COMMANDS.iter().filter(|(name, _, _)| shown(name) && !(python && (is_rust_only(name) || own.iter().any(|(own, _, _)| own == name))));
+fn list_with(language: Mode, words: &'static [Listed]) -> Vec<&'static Listed> {
+    let own = if language == Mode::Python { crate::python::COMMANDS } else { crate::languages::of(language).map_or(&[][..], |language| language.commands) };
+    let shared = COMMANDS.iter().filter(|(name, _, _)| shown(name) && !(language != Mode::Rust && (is_rust_only(name) || own.iter().any(|(own, _, _)| own == name))));
     own.iter().chain(words).chain(shared).chain(crate::community::plugin_commands()).collect()
 }
 
 /// The commands a click can run: the list without Python's own words.
-pub(crate) fn clickable(python: bool) -> Vec<&'static Listed> {
-    list_with(python, &[])
+pub(crate) fn clickable(language: Mode) -> Vec<&'static Listed> {
+    list_with(language, &[])
 }
 
 /// These also work without the word after them.
@@ -252,7 +256,7 @@ pub(crate) fn click_on(text: &str, commands: &[&'static Listed], again: bool) ->
 /// Is this line one of help's? (Other blue lines can have the same words, like a theme named rust.)
 pub(crate) fn is_help(line: &str) -> bool {
     static LINES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
-    LINES.get_or_init(|| HELP.iter().chain(crate::python::HELP).map(|line| fill_in(line)).collect()).contains(line)
+    LINES.get_or_init(|| HELP.iter().chain(crate::python::HELP).chain(crate::languages::ALL.iter().flat_map(|language| language.help)).map(|line| fill_in(line)).collect()).contains(line)
 }
 
 /// The commands in one line of help, like "add (crate)": what is on screen, and the click.
@@ -274,12 +278,12 @@ pub(crate) fn clicks_in_answer(line: &str, in_code: bool, commands: &[&'static L
 }
 
 /// The command closest to a misspelled word (at most 2 changes away), if any.
-pub(crate) fn closest(word: &str, python: bool) -> Option<&'static (&'static str, &'static str, &'static str)> {
+pub(crate) fn closest(word: &str, language: Mode) -> Option<&'static (&'static str, &'static str, &'static str)> {
     let word = word.trim_start_matches('/');
     if word.chars().count() < 3 {
         return None; // short words like "ls" are near too many commands
     }
-    list(python)
+    list(language)
         .into_iter()
         .map(|command| (distance(word, command.0), command))
         .filter(|(d, _)| *d <= 2)
@@ -304,7 +308,7 @@ what does it mean, which file and line is it about, and what should I change? \
 Give a hint or a tiny example, but don't write the fixed code for me. If there's no error, say so.";
 
 /// Where help's lines about Rust end and the ones for every mode start.
-const HELP_SHARED: usize = 19;
+const HELP_SHARED: usize = 18;
 
 pub(crate) const HELP: &[&str] = &[
     "Type a command, e.g. run. Press Tab to see them all. Words in (brackets) are yours to fill in.",
@@ -324,7 +328,8 @@ pub(crate) const HELP: &[&str] = &[
     "  tree              show which crates use which (cargo update gets newer ones)",
     "Rust itself:",
     "  version  rustup   show your Rust version, or update Rust",
-    "  python            go to python mode (Shift+Tab goes round)",
+    "Other languages (each one works only in its own projects):",
+    "  rust  python  javascript  java  c#  c++   go to that mode (Shift+Tab goes round)",
     "Claude and ChatGPT:",
     "  claude            open Claude Code (type rust there to come back)",
     "  codex             open Codex (type /quit there to come back)",
@@ -365,7 +370,7 @@ pub(crate) const HELP: &[&str] = &[
     if WINDOWS { "  anything else     runs as a PowerShell command" } else { "  anything else     runs in the shell, like in any terminal" },
     "  clear  exit       clear the screen, or close",
     "  Ctrl+R            search the commands you typed before",
-    "  Shift+Tab         the next mode: rust, python, claude or codex (the ones you have)",
+    "  Shift+Tab         the next mode: your languages, then claude and codex (if you have them)",
     "  drag the mouse    select text; then Ctrl+C copies it (Ctrl+V pastes)",
     "  Ctrl+A            select what you typed (type to replace it, Ctrl+C to copy it)",
     "  Esc twice         stop the running command, or else the AI",
@@ -400,6 +405,10 @@ pub(crate) enum Action {
     Python,
     NewPython(String),
     PythonCode(String), // a line of Python itself
+    /// JavaScript, Java, C# or C++: go to its mode, make a project, or run a line of it.
+    Go(Mode),
+    NewProject(Mode, String),
+    Code(Mode, String),
     /// Just a line to show, e.g. why this can't work here.
     Say(String),
     Codex,
@@ -433,6 +442,9 @@ pub(crate) fn parse(input: &str) -> Action {
     };
     // The "/" is optional: `/run` and `run` are the same command.
     let cmd = word.strip_prefix('/').unwrap_or(word);
+    if arg.is_empty() && let Some(mode) = crate::languages::mode_named(cmd) {
+        return Action::Go(mode);
+    }
     match cmd {
         "help" => return Action::Help,
         "clear" => return Action::Clear,
@@ -658,7 +670,14 @@ pub(crate) fn log(line: &str) {
 }
 
 /// What changed in each version, newest first (shown by `changelog`).
-pub(crate) const CHANGELOG: [(&str, &[&str]); 60] = [
+pub(crate) const CHANGELOG: [(&str, &[&str]); 62] = [
+    ("2.9.0", &[
+        "Four new modes: JavaScript, Java, C# and C++. Type javascript, java, c# or c++, or press Shift+Tab",
+        "new, run and check work in each one, and errors show the file and line",
+        "Each language stays in its own projects: a command never runs in another language's project, and new never makes one inside it",
+        "Type a line of code, like console.log(5), and it runs",
+    ]),
+    ("2.8.1", &["The logo is cream on brown again, now with code written on the >_ and a line around it"]),
     ("2.8.0", &["A new logo: the >_ is now made of code", "It changes colour with your theme, in the terminal, on the taskbar and on the desktop"]),
     ("2.7.0", &[
         "Click an agent to see its whole chat and everything it does: what it was told, what it reads and runs, and what comes out",
@@ -762,12 +781,13 @@ impl App {
             Action::Exit => return Ok(true),
             // Indented help lines start with command names, which ui.rs shows in blue.
             Action::Help => {
-                let python = self.python;
+                let language = self.language;
+                let own = if language == Mode::Python { crate::python::HELP } else { crate::languages::of(language).map_or(&HELP[1..HELP_SHARED], |language| language.help) };
                 HELP[..1]
                 .iter()
-                .chain(if python { crate::python::HELP } else { &HELP[1..HELP_SHARED] })
+                .chain(own)
                 .chain(&HELP[HELP_SHARED..])
-                .filter(|line| !(python && ["  cargo rustc rustup", "All Rust tools:"].iter().any(|rust| line.starts_with(rust))))
+                .filter(|line| !(language != Mode::Rust && ["  cargo rustc rustup", "All Rust tools:"].iter().any(|rust| line.starts_with(rust))))
                 .filter(|line| shown(line.split_whitespace().next().unwrap_or("")))
                 .for_each(|line| self.say(&fill_in(line), if line.starts_with("  ") { BLUE } else { TEXT }));
             }
@@ -786,6 +806,27 @@ impl App {
                 self.set_mode(crate::Mode::Python);
                 self.say("Python mode: run, new and add are for Python now. Type rust to go back.", ACCENT);
             }
+            Action::Go(mode) if self.mode == mode => self.say(&format!("You're already in {} mode. Type rust to go back.", mode.name()), ACCENT),
+            Action::Go(mode) => {
+                self.set_mode(mode);
+                if let Some(language) = crate::languages::of(mode) {
+                    self.say(&format!("{0} mode: run and new are for {0} now, and only {0} projects. Type rust to go back.", language.name), ACCENT);
+                }
+            }
+            Action::NewProject(mode, name) => {
+                let made = crate::languages::of(mode).map(|language| language.new_project(Path::new(""), &name));
+                match made {
+                    Some(Ok(file)) => self.say(&format!("Made {name}. Type cd {name}, then run. Your code is in {file}."), ACCENT),
+                    Some(Err(why)) => self.say(&format!("x {why}"), ERROR),
+                    None => {}
+                }
+            }
+            Action::Code(mode, code) => match crate::languages::of(mode).map(|language| language.typed(&code)) {
+                _ if self.busy() => {}
+                Some(Ok(line)) => self.shell(&line),
+                Some(Err(e)) => self.say(&format!("x Could not write your code to a file: {e}"), ERROR),
+                None => {}
+            },
             Action::NewPython(name) => match crate::python::new_project(&name) {
                 Ok(()) => self.say(&format!("Made {name}. Type cd {name}, then run. Your code is in main.py."), ACCENT),
                 Err(why) => self.say(&format!("x {why}"), ERROR),
@@ -967,7 +1008,7 @@ impl App {
             Action::Usage(usage) => self.say(&format!("This command needs more. Usage: {usage}"), ERROR),
             Action::Unknown(cmd) => {
                 let word = cmd.trim_start_matches('/');
-                match closest(word, self.python) {
+                match closest(word, self.language) {
                     Some(command) => self.say(
                         &format!("x Unknown command '{word}'. Did you mean {}?  Usage: {}", command.0, syntax(command)),
                         ERROR,
@@ -999,16 +1040,17 @@ impl App {
         };
         running.send_line(&serde_json::json!({"folder": folder, "code": code}).to_string());
         self.session_python = python;
+        self.ran_in = Mode::Python;
         self.running = Some(running);
     }
 
     /// Starts a command in the background; main.rs shows its output as it comes.
-    fn shell(&mut self, cmd: &str) {
+    pub(crate) fn shell(&mut self, cmd: &str) {
         if self.busy() {
             return;
         }
-        match crate::runner::start(cmd) {
-            Ok(running) => self.running = Some(running),
+        match crate::runner::start(cmd, self.language == Mode::CSharp) {
+            Ok(running) => (self.running, self.ran_in) = (Some(running), self.language),
             Err(e) => self.say(&format!("Could not start {}: {e}", crate::os::SHELL), Color::LightRed),
         }
     }
@@ -1100,7 +1142,7 @@ impl App {
     fn share(&mut self) {
         let Ok(folder) = std::env::current_dir() else { return };
         let Some(name) = folder.file_name().map(|n| n.to_string_lossy().to_string()) else { return };
-        if !folder.join("Cargo.toml").exists() && !crate::python::is_project(&folder) {
+        if !folder.join("Cargo.toml").exists() && !crate::python::is_project(&folder) && crate::languages::project(&folder).is_none() {
             return self.say("Go into a project first (cd NAME), then type share.", ACCENT);
         }
         let desktop = desktop();
@@ -1248,6 +1290,9 @@ pub(crate) const NO_ZIP: &str = "zip and unzip aren't on this computer. Install 
 /// Zips a folder, without what gets made again anyway (target, .venv) and .git.
 pub(crate) fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(zip); // a fresh zip, not one added to
+    // What the project's language can make again (node_modules, bin). Only its own: in Rust, bin can be code.
+    let made = crate::languages::project(folder).map_or(Vec::new(), |(_, modes)| modes);
+    let made: Vec<&str> = made.into_iter().filter_map(crate::languages::of).flat_map(|language| language.made).copied().collect();
     let (above, name) = (folder.parent().unwrap_or(folder), folder.file_name().unwrap_or_default());
     if ZIP_PROGRAMS {
         // -y keeps links as links. "./" so a folder called -x isn't read as an option.
@@ -1256,6 +1301,7 @@ pub(crate) fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
             .arg(zip)
             .arg(Path::new(".").join(name))
             .args(["-x", "*/target/*", "*/.git/*", "*/.venv/*", "*/__pycache__/*"])
+            .args(made.iter().map(|name| format!("*/{name}/*")))
             .current_dir(above)
             .stdin(std::process::Stdio::null())
             .output()
@@ -1265,7 +1311,9 @@ pub(crate) fn zip_folder(folder: &Path, zip: &Path) -> Result<(), String> {
     let made = tar()
         .args(["-a", "-c", "-f"]) // -a picks the format from ".zip"
         .arg(zip)
-        .args(["--exclude=target", "--exclude=.git", "--exclude=.venv", "--exclude=__pycache__", "-C"])
+        .args(["--exclude=target", "--exclude=.git", "--exclude=.venv", "--exclude=__pycache__"])
+        .args(made.iter().map(|name| format!("--exclude={name}")))
+        .arg("-C")
         .arg(above)
         .arg(name)
         .output()
@@ -1423,12 +1471,12 @@ mod tests {
         assert_eq!(distance("", "abc"), 3);
         assert_eq!(distance("same", "same"), 0);
         for (typo, meant) in [("buld", "build"), ("clipy", "clippy"), ("claud", "claude"), ("rnu", "run"), ("/tset", "test")] {
-            assert_eq!(closest(typo, false).map(|c| c.0), Some(meant), "{typo}");
+            assert_eq!(closest(typo, Mode::Rust).map(|c| c.0), Some(meant), "{typo}");
         }
-        assert_eq!(closest("cargos", false).map(|c| c.0), Some("cargo"));
-        assert_eq!(closest("rustcc", false).map(|c| c.0), Some("rustc"));
-        assert_eq!(closest("xyzzy", false), None);
-        assert_eq!(closest("ls", false), None);
+        assert_eq!(closest("cargos", Mode::Rust).map(|c| c.0), Some("cargo"));
+        assert_eq!(closest("rustcc", Mode::Rust).map(|c| c.0), Some("rustc"));
+        assert_eq!(closest("xyzzy", Mode::Rust), None);
+        assert_eq!(closest("ls", Mode::Rust), None);
         assert_eq!(syntax(&("add", "<crate>", "")), "add <crate>");
         assert_eq!(syntax(&("askclaude", "QUESTION", "")), "askclaude (question)");
         assert_eq!(fill_in("NAME --lib"), "(name) --lib");
@@ -1518,7 +1566,7 @@ mod tests {
 
     #[test]
     fn a_click_runs_a_command_or_types_it() {
-        let rust = clickable(false);
+        let rust = clickable(Mode::Rust);
         let run = |text: &str| Some(Click::Run(text.into()));
         let typed = |text: &str| Some(Click::Command(text.into()));
         assert_eq!(click_on("cargo run", &rust, false), run("cargo run"));
@@ -1533,7 +1581,7 @@ mod tests {
         for other in ["Remove-Item x", "running", ""] {
             assert_eq!(click_on(other, &rust, true), None);
         }
-        assert_eq!(click_on("for", &clickable(true), true), None); // Python's own word
+        assert_eq!(click_on("for", &clickable(Mode::Python), true), None); // Python's own word
 
         let names = |found: Vec<(String, Click)>| found.into_iter().map(|(_, click)| click).collect::<Vec<_>>();
         assert_eq!(names(clicks_in_help("  build  release    build it, or run it", &rust)), [Click::Run("build".into()), Click::Run("release".into())]);

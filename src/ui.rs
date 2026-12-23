@@ -255,7 +255,7 @@ const TIPS: [&str; 9] = [
     "Type agents and a task to put a few agents on it at the same time",
     "Just type to say more while it works: it gets that when it's done",
     "Press Esc twice to stop the answer",
-    "You can run other commands while it works (in rust or python mode)",
+    "You can run other commands while it works (in a language's mode)",
     "Type usage to see your limits",
     "Type effort for harder or faster thinking",
     "Type note (text) to add an idea to your NOTES.md",
@@ -486,6 +486,9 @@ fn places_in(text: &str) -> Vec<(String, Click)> {
     if let Some((path, place)) = crate::python::place_in(text) {
         return vec![(path, Click::File(place))];
     }
+    if let Some((shown, place)) = crate::languages::place_in(text) {
+        return vec![(shown, Click::File(place))];
+    }
     if let Some(place) = error_place(text) {
         return vec![file(&place)];
     }
@@ -679,7 +682,7 @@ impl App {
         let mut in_code = false; // inside a ``` code block of Claude's answer
         let mut click_rows = Vec::new(); // (row, what a click does): commands you ran
         let mut problem = Vec::new(); // the error lines of the block being drawn
-        let commands = crate::commands::clickable(self.python);
+        let commands = crate::commands::clickable(self.language);
         let mut listing: Option<(String, usize)> = None; // the folder ls is showing, and the column of its names
         let mut words = Vec::new(); // (its rows, text, click): commands, links and files in a line
         let mut before = Color::Reset; // the colour of the line above
@@ -878,8 +881,8 @@ impl App {
             // A close spelling, not a real match: say so (Tab picks it).
             let label = if name.starts_with(typed) { "" } else { "   did you mean?" };
             let mut rest = format!(" {}", crate::commands::fill_in(args));
-            if self.python {
-                // Python's own words need a few words with them: there are many, and most are new to you.
+            if self.language != Mode::Rust {
+                // A few words with each: there are many, and most are new to you.
                 rest = format!("{rest:<width$}  {about}", width = 32usize.saturating_sub(name.len()));
             }
             list_lines.push(Line::from(vec![
@@ -1072,6 +1075,10 @@ impl App {
                 Mode::Rust => RUST,
                 Mode::Codex => BLUE,
                 Mode::Python => SKY,
+                Mode::JavaScript => Color::Rgb(214, 178, 60),
+                Mode::Java => Color::Rgb(72, 187, 170),
+                Mode::CSharp => Color::Rgb(126, 190, 92),
+                Mode::Cpp => Color::Rgb(224, 130, 180),
                 Mode::Claude => ACCENT,
             }),
             // The model and effort ask uses.
@@ -1449,7 +1456,7 @@ mod tests {
         let mut app = crate::App::new();
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         crate::codex::TEST_READY.set(true);
-        for mode in [Mode::Python, Mode::Claude, Mode::Codex, Mode::Rust] {
+        for mode in [Mode::Python, Mode::JavaScript, Mode::Java, Mode::CSharp, Mode::Cpp, Mode::Claude, Mode::Codex, Mode::Rust] {
             terminal.draw(|frame| app.draw(frame)).unwrap();
             let area = app.clickable.iter().find(|(_, click)| *click == Click::Mode).unwrap().0;
             let click = MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: area.x + 6, row: area.y, modifiers: KeyModifiers::NONE };
@@ -1478,6 +1485,9 @@ mod tests {
     #[ignore] // makes pictures, run with: cargo test -- --ignored previews
     fn previews() {
         std::fs::write("previews/community.rgba", crate::logo::community_pixels("default", 1024).concat()).unwrap();
+        for size in [40, 128] {
+            std::fs::write(format!("previews/logo-{size}.rgba"), crate::logo::pixels("default", size).concat()).unwrap(); // for the website
+        }
         crate::community::example_pages(|name, draw| save_drawing(name, "default", 0, draw));
         let mut app = crate::App::new();
         save_preview(&mut app, "1-start");
@@ -1508,7 +1518,7 @@ mod tests {
             ("  = note: move occurs because `a` has type `String`, which does not implement the `Copy` trait", Color::DarkGray),
             ("error: could not compile `hello` (bin \"hello\") due to 1 previous error; 1 warning emitted", Color::LightRed),
         ] {
-            problems.add(line);
+            problems.add(line, None);
             app.say(line, color);
         }
         app.say("* Ran for 0.8s", Color::DarkGray);
@@ -1535,7 +1545,7 @@ mod tests {
             "    + CategoryInfo          : ObjectNotFound: (cargos:String) [], CommandNotFoundException",
             "    + FullyQualifiedErrorId : CommandNotFoundException",
         ] {
-            assert!(!problems.add(line)); // all hidden
+            assert!(!problems.add(line, None)); // all hidden
         }
         app.say("* Ran for 0.3s", Color::DarkGray);
         app.say("x 'cargos' isn't a command.", ERROR);
@@ -1556,11 +1566,18 @@ mod tests {
         save_preview(&mut app, "7-claude-mode");
         crate::codex::TEST_READY.set(true);
         app.mode = Mode::Python;
-        app.python = true;
+        app.language = Mode::Python;
         app.set_input("r".into());
         save_preview(&mut app, "14-python-mode");
+        for (mode, name) in [(Mode::JavaScript, "javascript"), (Mode::Java, "java"), (Mode::CSharp, "csharp"), (Mode::Cpp, "cpp")] {
+            (app.mode, app.language, app.show_all) = (mode, mode, true);
+            app.set_input(String::new());
+            app.show_all = true;
+            save_preview(&mut app, &format!("14-{name}-mode"));
+        }
+        app.show_all = false;
         app.set_input(String::new());
-        app.python = false;
+        app.language = Mode::Rust;
         app.mode = Mode::Codex;
         save_preview(&mut app, "14-codex-mode");
         app.open_picker(crate::ask::Pick::Model, None);

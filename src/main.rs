@@ -17,6 +17,7 @@ mod select;
 mod agents;
 mod approve;
 mod plan;
+mod languages;
 mod python;
 mod python_words;
 mod question;
@@ -50,11 +51,15 @@ use crate::commands::{closest, parse};
 use crate::runner::{Problems, Running};
 use crate::ui::{ACCENT, ERROR};
 
-/// What you type is a command (for Rust or Python), or a question for Claude or Codex. Shift+Tab goes round.
+/// What you type is a command (for the language you are in), or a question for Claude or Codex. Shift+Tab goes round.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Rust,
     Python,
+    JavaScript,
+    Java,
+    CSharp,
+    Cpp,
     Claude,
     Codex,
 }
@@ -64,6 +69,10 @@ impl Mode {
         match self {
             Mode::Rust => "rust",
             Mode::Python => "python",
+            Mode::JavaScript => "javascript",
+            Mode::Java => "java",
+            Mode::CSharp => "c#",
+            Mode::Cpp => "c++",
             Mode::Claude => "claude",
             Mode::Codex => "codex",
         }
@@ -73,8 +82,12 @@ impl Mode {
     fn next(self) -> Mode {
         match self {
             Mode::Rust => Mode::Python,
-            Mode::Python if plan::ready() || plan::app() => Mode::Claude,
-            Mode::Python | Mode::Claude if codex::ready() => Mode::Codex,
+            Mode::Python => Mode::JavaScript,
+            Mode::JavaScript => Mode::Java,
+            Mode::Java => Mode::CSharp,
+            Mode::CSharp => Mode::Cpp,
+            Mode::Cpp if plan::ready() || plan::app() => Mode::Claude,
+            Mode::Cpp | Mode::Claude if codex::ready() => Mode::Codex,
             _ => Mode::Rust,
         }
     }
@@ -131,7 +144,8 @@ struct App {
     typed_at: Option<Instant>,
     esc_at: Option<Instant>, // when Esc was pressed while something was busy: again stops it
     mode: Mode,
-    python: bool,        // the language you're in: Python, or Rust (stays the same in claude and codex mode)
+    language: Mode,      // the language you're in (stays the same in claude and codex mode)
+    ran_in: Mode,        // the language of the running command, also after you go to another one
     python_session: Option<(std::path::PathBuf, Running)>, // the Python that runs your lines, while it waits, and which one it is
     session_python: std::path::PathBuf, // the same, for the one running now
     python_names: Vec<String>, // the names you made in it
@@ -207,7 +221,8 @@ impl App {
             typed_at: None,
             esc_at: None,
             mode: Mode::Rust,
-            python: false,
+            language: Mode::Rust,
+            ran_in: Mode::Rust,
             python_session: None,
             session_python: Default::default(),
             python_names: Vec::new(),
@@ -323,13 +338,13 @@ impl App {
         if self.mode.is_ai() || self.running.is_some() || self.picker.is_some() || self.question.is_some() || self.approval.is_some() {
             Vec::new()
         } else if self.show_all && self.input.is_empty() {
-            commands::list(self.python)
-        } else if self.python && self.python_names.iter().any(|name| name == self.input.trim()) {
+            commands::list(self.language)
+        } else if self.language == Mode::Python && self.python_names.iter().any(|name| name == self.input.trim()) {
             Vec::new() // your own name: Enter shows its value
         } else {
-            let list = completions(&self.input, self.python);
+            let list = completions(&self.input, self.language);
             // Nothing starts with the typed word? Offer a close spelling ("did you mean").
-            match closest(self.input.trim(), self.python) {
+            match closest(self.input.trim(), self.language) {
                 Some(close) if list.is_empty() && !self.input.contains([' ', '\n']) => vec![close],
                 _ => list,
             }
@@ -399,7 +414,10 @@ impl App {
             }
         }
         for (line, color) in new_lines {
-            if self.problems.add(&line) {
+            let line = languages::tidy(self.ran_in, &line);
+            let said = languages::said(self.ran_in, &line);
+            let color = if said.is_some() { Color::LightRed } else { color };
+            if self.problems.add(&line, said) {
                 self.say(&line, color);
             }
         }
@@ -420,12 +438,15 @@ impl App {
             // PowerShell didn't know the word: one short, friendly hint instead of its long error.
             if let Some(word) = problems.unknown {
                 self.say(&format!("x '{word}' isn't a command."), ERROR);
-                if let Some(command) = closest(&word, self.python) {
+                if let Some(command) = closest(&word, self.language) {
                     self.say(&format!("Did you mean {}?", command.0), ERROR);
                 }
                 return;
             }
             problems.summary(code).iter().for_each(|line| self.say(line, ERROR));
+            if let Some(why) = languages::crashed(self.ran_in, code) {
+                self.say(&format!("  {why}"), ERROR);
+            }
         }
     }
 
@@ -750,15 +771,21 @@ impl App {
         self.mode = mode;
         self.show_all = false;
         if !mode.is_ai() {
-            self.python = mode == Mode::Python;
+            self.language = mode;
         }
         if mode == Mode::Python && python::program().is_none() {
             self.say(python::MISSING, ERROR);
         }
+        if let Some(why) = languages::of(mode).and_then(|language| language.missing()) {
+            self.say(why, ERROR);
+        }
     }
 
-    /// The version at the top: Python's in python mode, else Rust's.
+    /// The version at the top: the one of the language's mode you're in, else Rust's.
     fn language_version(&self) -> &str {
+        if let Some(language) = languages::of(self.mode) {
+            return language.version().unwrap_or("not on this computer yet");
+        }
         if self.mode == Mode::Python { python::version().unwrap_or("Python not found") } else { &self.rust_version }
     }
 
@@ -776,10 +803,17 @@ impl App {
     /// Reads a typed command in the language you're in.
     fn read(&self, line: &str) -> commands::Action {
         let folder = std::env::current_dir().unwrap_or_default();
-        if self.python {
-            return python::parse(line, &folder, &self.python_names);
+        if let Some(language) = languages::of(self.language) {
+            return languages::parse(language, line, &folder);
         }
         let word = line.trim().split(' ').next().unwrap_or("").trim_start_matches('/');
+        // Another language's project: nothing of this one runs in it, or is made in it.
+        if let Some(why) = languages::in_the_way(self.language, word, &folder) {
+            return commands::Action::Say(why);
+        }
+        if self.language == Mode::Python {
+            return python::parse(line, &folder, &self.python_names);
+        }
         match python::not_rust(word, &folder) {
             Some(why) => commands::Action::Say(why.into()),
             None => parse(line),
@@ -867,7 +901,7 @@ impl App {
                         if let Some((name, args, _)) = self.suggestions().get(i).copied() {
                             let fill = if args.is_empty() { name.to_string() } else { format!("{name} ") };
                             // Python's own words, like for, are only typed.
-                            if let Some(Click::Run(command)) = commands::click_on(name, &commands::clickable(self.python), false) {
+                            if let Some(Click::Run(command)) = commands::click_on(name, &commands::clickable(self.language), false) {
                                 self.set_input(String::new());
                                 self.run_next = Some(command);
                             } else {
@@ -1057,13 +1091,13 @@ fn edit_selected(input: &mut String, cursor: &mut usize, key: KeyCode) -> bool {
 
 /// The commands that the typed text could become, matching all of it ("cargo b" → cargo build, cargo bench).
 /// A typed "/" in front is ignored.
-fn completions(input: &str, python: bool) -> Vec<&'static (&'static str, &'static str, &'static str)> {
+fn completions(input: &str, language: Mode) -> Vec<&'static (&'static str, &'static str, &'static str)> {
     let typed = input.trim_start().trim_start_matches('/');
     if typed.is_empty() {
         return Vec::new();
     }
-    let mut list: Vec<_> = commands::list(python).into_iter().filter(|(name, _, _)| name.starts_with(typed)).collect();
-    if python {
+    let mut list: Vec<_> = commands::list(language).into_iter().filter(|(name, _, _)| name.starts_with(typed)).collect();
+    if language == Mode::Python {
         list.sort_by_key(|(name, _, _)| *name != typed); // the command help before Python's help(
     }
     list
@@ -1240,10 +1274,10 @@ mod tests {
 
     #[test]
     fn completes_the_typed_text() {
-        assert_eq!(completions("help", true)[0].0, "help");
-        assert_eq!(completions("prin", true)[0].0, "print(");
-        assert!(completions("prin", false).is_empty()); // rust mode has none of Python's words
-        let names = |input| completions(input, false).iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
+        assert_eq!(completions("help", Mode::Python)[0].0, "help");
+        assert_eq!(completions("prin", Mode::Python)[0].0, "print(");
+        assert!(completions("prin", Mode::Rust).is_empty()); // rust mode has none of Python's words
+        let names = |input| completions(input, Mode::Rust).iter().map(|(name, _, _)| *name).collect::<Vec<_>>();
         assert_eq!(names("cla"), ["claude", "claudemode"]);
         assert_eq!(names("/cla"), ["claude", "claudemode"]); // a "/" is ignored
         assert_eq!(names("re"), ["remote", "release", "remove", "redo"]);

@@ -192,6 +192,12 @@ fn found() -> Vec<(bool, &'static str, String)> {
             Some(version) => (true, "Python", version.to_string()),
             None => (false, "Python", "not found (only for python mode): get it from python.org/downloads".into()),
         },
+        {
+            let (here, not): (Vec<_>, Vec<_>) = crate::languages::ALL.iter().partition(|language| language.version().is_some());
+            let names = |list: Vec<&crate::languages::Language>| list.iter().map(|language| language.name).collect::<Vec<_>>().join(", ");
+            let missing = if not.is_empty() { String::new() } else { format!("not found (only for their own modes): {}", names(not)) };
+            (!here.is_empty(), "More languages", [names(here), missing].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("; "))
+        },
         if crate::commands::claude_installed() {
             (true, "Claude Code", "ask, why and Ask Claude will help you (needs Claude Pro or Max)".into())
         } else {

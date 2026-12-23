@@ -108,7 +108,7 @@ pub(crate) fn is_code(line: &str, names: &[String]) -> bool {
     }
     let yours = names.iter().any(|name| name == word);
     let function = crate::python_words::WORDS.iter().any(|(name, _, _)| name.strip_suffix('(') == Some(word));
-    let command = crate::commands::list(true).iter().any(|(name, _, _)| *name == word && !crate::python_words::WORDS.iter().any(|(own, _, _)| own == name));
+    let command = crate::commands::list(crate::Mode::Python).iter().any(|(name, _, _)| *name == word && !crate::python_words::WORDS.iter().any(|(own, _, _)| own == name));
     let keywords = [
         "for", "while", "if", "elif", "else", "def", "return", "class", "import", "from", "with", "try", "except", "finally", "raise", "assert", "break", "continue", "pass", "lambda", "global", "nonlocal", "yield", "async",
         "await", "not", "True", "False", "None", "print",
@@ -172,6 +172,10 @@ pub(crate) fn not_rust(cmd: &str, folder: &Path) -> Option<&'static str> {
 pub(crate) fn parse(input: &str, folder: &Path, names: &[String]) -> Action {
     let input = input.trim_end().trim_start_matches(['\n', '\r']);
     // Pasted code: its first line says that it's code. Python gets all of it, with its spaces.
+    let first = input.split(' ').next().unwrap_or("");
+    if input == first && !is_code(input, names) && let Some(mode) = crate::languages::mode_named(first.trim_start_matches('/')) {
+        return Action::Go(mode);
+    }
     if input.contains('\n') {
         if input.lines().find(|line| !line.trim().is_empty()).is_some_and(|line| is_code(line.trim(), names)) {
             return if program().is_none() { Action::Say(MISSING.into()) } else { Action::PythonCode(input.to_string()) };
@@ -288,15 +292,19 @@ fn has_pytest(folder: &Path) -> bool {
     inside.chain([folder.join(".venv/Lib")]).any(|lib| lib.join("site-packages/pytest").exists())
 }
 
+/// A project's name becomes a folder's name.
+pub(crate) fn good_name(name: &str) -> Result<(), String> {
+    let good = name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if good { Ok(()) } else { Err("Use letters, numbers, - and _ in the name, e.g. new hello".into()) }
+}
+
 /// new NAME: a folder with a main.py. The .venv is made by the first `add`, as it takes a while.
 pub(crate) fn new_project(name: &str) -> Result<(), String> {
-    let good = name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if !good {
-        return Err("Use letters, numbers, - and _ in the name, e.g. new hello".into());
-    }
+    good_name(name)?;
     let folder = PathBuf::from(name);
     std::fs::create_dir(&folder).map_err(|e| if folder.exists() { format!("There's already a folder called {name}.") } else { e.to_string() })?;
     std::fs::write(folder.join("main.py"), "print(\"Hello, world!\")\n").map_err(|e| e.to_string())?;
+    crate::languages::mark(&folder, crate::Mode::Python).map_err(|e| e.to_string())?;
     std::fs::write(folder.join(".gitignore"), ".venv/\n__pycache__/\n").map_err(|e| e.to_string())
 }
 
@@ -373,7 +381,7 @@ mod tests {
         assert_eq!(parse("exit()", Path::new("."), &[]), crate::commands::parse("exit"));
         // And rust mode never sees any of it as Python.
         assert!(matches!(crate::commands::parse("print(5)"), Action::Shell(_)));
-        assert!(crate::commands::list(false).iter().all(|(name, _, _)| !crate::python_words::WORDS.iter().any(|(word, _, _)| word == name)));
+        assert!(crate::commands::list(crate::Mode::Rust).iter().all(|(name, _, _)| !crate::python_words::WORDS.iter().any(|(word, _, _)| word == name)));
     }
 
     #[test]

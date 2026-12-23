@@ -103,6 +103,16 @@ pub(crate) fn own_session(command: &mut Command) {
     let _ = command;
 }
 
+/// Gives a program its own console without a window, so what it changes there stays there.
+pub(crate) fn own_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let _ = command;
+}
+
 /// Ends a program and everything it started (cargo, your program), not only the shell itself.
 pub(crate) fn stop_all(id: u32) {
     let mut stop = Command::new(if WINDOWS { "taskkill" } else { "kill" });

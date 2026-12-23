@@ -26,6 +26,14 @@ jobs:
       - name: Tests
         if: matrix.try
         run: cargo test
+      - name: Real programs in every language
+        if: matrix.try
+        run: cargo test real_programs -- --ignored --nocapture
+      - name: Mistakes, questions and packages (to read, it needs other websites)
+        if: matrix.try
+        continue-on-error: true
+        timeout-minutes: 5
+        run: cargo test real_mistakes -- --ignored --nocapture
       - run: cargo build --release --target ${{ matrix.target }}
       - name: Pack it
         run: tar -czf velora-${{ matrix.name }}.tar.gz -C target/${{ matrix.target }}/release velora

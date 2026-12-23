@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::style::Color;
 
+use crate::languages::Said;
+
 /// A program that is running right now.
 pub(crate) struct Running {
     child: Child,
@@ -37,8 +39,13 @@ struct Piece {
 /// Starts `cmd` in the shell without waiting for it to finish.
 // shortcut: pipes, not a pseudo-terminal, so programs don't see a real terminal (no colours);
 // use portable-pty if that matters.
-pub(crate) fn start(cmd: &str) -> io::Result<Running> {
-    let mut running = spawn(crate::os::shell(cmd))?;
+/// `apart`: with a console of its own, which nobody sees (Windows).
+pub(crate) fn start(cmd: &str, apart: bool) -> io::Result<Running> {
+    let mut shell = crate::os::shell(cmd);
+    if apart {
+        crate::os::own_console(&mut shell);
+    }
+    let mut running = spawn(shell)?;
     running.prompts = true;
     Ok(running)
 }
@@ -192,14 +199,39 @@ pub(crate) struct Problems {
     place: String, // the first error's file:line:column
     pub(crate) unknown: Option<String>, // a word PowerShell said "is not recognized", e.g. cargos
     python: String, // the last file and line a Python error named
+    seen: Vec<String>, // the errors of the newer languages, as some say them twice
     hiding: bool, // inside PowerShell's long "not recognized" error, which is hidden
 }
 
 impl Problems {
     /// Notes one output line. Returns false when the line should be hidden: PowerShell's long
     /// "is not recognized" error is replaced by one friendly line when the program ends (see main.rs).
-    pub(crate) fn add(&mut self, line: &str) -> bool {
+    pub(crate) fn add(&mut self, line: &str, said: Option<Said>) -> bool {
         let line = line.trim_start();
+        // JavaScript, Java, C# and C++ (see languages.rs).
+        if let Some(said) = said {
+            if said == Said::Noise {
+                return false;
+            }
+            if self.seen.iter().any(|seen| seen == line) && !matches!(said, Said::Place(_)) {
+                return false; // C# says each error twice
+            }
+            self.seen.push(line.to_string());
+            match said {
+                Said::Noise => {}
+                Said::Warning => self.warnings += 1,
+                Said::Place(place) if self.errors == 0 => self.python = place,
+                Said::Place(place) if self.errors == 1 && self.place.is_empty() => self.place = place,
+                Said::Place(_) => {}
+                Said::Error { code, place } => {
+                    self.errors += 1;
+                    if self.errors == 1 {
+                        (self.code, self.place) = (code, place.unwrap_or_else(|| std::mem::take(&mut self.python)));
+                    }
+                }
+            }
+            return true;
+        }
         // sh says it in one line: "sh: 1: cargos: not found" or "sh: cargos: command not found".
         if let Some(said) = line.strip_prefix("sh: ").filter(|_| !crate::os::WINDOWS).and_then(|said| said.strip_suffix("not found")) {
             let word = said.trim_end_matches("command ").trim_end_matches(": ").rsplit(": ").next().unwrap_or("");
@@ -222,7 +254,7 @@ impl Problems {
         }
         self.hiding = false;
         // cargo's closing lines ("could not compile", "generated 1 warning") are not new problems.
-        if line.starts_with("error: could not compile") || line.starts_with("error: aborting") || line.contains(" generated ") {
+        if line.starts_with("error: could not compile") || line.starts_with("error: aborting") || line == "error: compilation failed" || line.contains(" generated ") {
             return true;
         }
         // Python: `File "main.py", line 4` lines, and then the error itself, like "ValueError: bad number".
@@ -263,7 +295,7 @@ impl Problems {
         }
         if self.code.starts_with(|c: char| c == 'E') && self.code.ends_with(|c: char| c.is_ascii_digit()) {
             lines.push(format!("  explain {} · click the --> line to open the file", self.code));
-        } else if !self.code.is_empty() {
+        } else if !self.code.is_empty() && self.seen.is_empty() {
             lines.push("  click the File line to open the file".into());
         }
         lines
@@ -280,12 +312,12 @@ mod tests {
         if !WINDOWS {
             for said in ["sh: 1: cargos: not found", "sh: cargos: command not found", "sh: line 1: cargos: command not found"] {
                 let mut problems = Problems::default();
-                assert!(!problems.add(said));
+                assert!(!problems.add(said, None));
                 assert_eq!(problems.unknown.as_deref(), Some("cargos"));
             }
         }
         // The shell starts another program, which holds the output open: stop has to end that one too.
-        let mut running = start(if WINDOWS { "'go'; ping -n 60 127.0.0.1" } else { "echo go; sleep 60; echo no" }).unwrap();
+        let mut running = start(if WINDOWS { "'go'; ping -n 60 127.0.0.1" } else { "echo go; sleep 60; echo no" }, false).unwrap();
         let (mut out, started) = (Vec::new(), Instant::now());
         while out.is_empty() && started.elapsed() < Duration::from_secs(20) {
             running.poll(&mut out);
@@ -306,7 +338,7 @@ mod tests {
             " --> src/main.rs:4:20",
             "error: could not compile `hello` (bin \"hello\") due to 1 previous error; 1 warning emitted",
         ] {
-            problems.add(line);
+            problems.add(line, None);
         }
         assert_eq!(
             problems.summary(101),
@@ -320,14 +352,14 @@ mod tests {
     fn finds_the_line_of_a_python_error() {
         let mut problems = Problems::default();
         for line in ["Traceback (most recent call last):", "  File \"main.py\", line 4, in <module>", "    int(\"x\")", "ValueError: invalid literal"] {
-            problems.add(line);
+            problems.add(line, None);
         }
         assert_eq!(problems.summary(1), ["x 1 error, 0 warnings", "  First error ValueError at main.py:4", "  click the File line to open the file"]);
     }
 
     #[test]
     fn shows_a_question_before_you_answer_it() {
-        let mut running = start(if WINDOWS { "[Console]::Write('Your name? '); $name = [Console]::In.ReadLine(); \"hi $name\"" } else { "printf 'Your name? '; read name; echo \"hi $name\"" }).unwrap();
+        let mut running = start(if WINDOWS { "[Console]::Write('Your name? '); $name = [Console]::In.ReadLine(); \"hi $name\"" } else { "printf 'Your name? '; read name; echo \"hi $name\"" }, false).unwrap();
         let (mut out, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(20));
         while out.is_empty() && Instant::now() < deadline {
             running.poll(&mut out);
@@ -353,7 +385,7 @@ mod tests {
             "hello from the next command",
         ]
         .iter()
-        .map(|line| problems.add(line))
+        .map(|line| problems.add(line, None))
         .collect();
         assert_eq!(shown, [false, false, false, false, false, false, false, true, true]);
         assert_eq!(problems.unknown.as_deref(), Some("cargos"));
@@ -381,7 +413,7 @@ mod tests {
 
     #[test]
     fn runs_and_reads_input() {
-        let mut running = start(if WINDOWS { "$name = [Console]::In.ReadLine(); \"hi $name\"; exit 3" } else { "read name; echo \"hi $name\"; exit 3" }).unwrap();
+        let mut running = start(if WINDOWS { "$name = [Console]::In.ReadLine(); \"hi $name\"; exit 3" } else { "read name; echo \"hi $name\"; exit 3" }, false).unwrap();
         running.send_line("Ferris");
         let (lines, code) = finish(&mut running);
         assert_eq!(lines, ["hi Ferris"]);

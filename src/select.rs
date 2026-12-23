@@ -69,7 +69,7 @@ impl App {
             }
         }
         // Python code and questions keep their lines; a command is one line.
-        let (text, enter) = tidy(&keys, self.python || self.mode.is_ai());
+        let (text, enter) = tidy(&keys, self.language != crate::Mode::Rust || self.mode.is_ai());
         if enter {
             self.waiting.insert(0, Event::Key(KeyCode::Enter.into()));
         }

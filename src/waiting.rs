@@ -121,9 +121,11 @@ impl App {
         } else if self.mode.is_ai() {
             // In claude and codex mode every line is for that AI (but these).
             if self.works(self.ai()) && !["undo", "redo", "agents"].contains(&line) { vec![self.ai()] } else { Vec::new() }
-        } else if self.python && crate::python::is_code(line, &self.python_names) && !crate::python::sentence(line, &self.python_names) {
+        } else if crate::languages::of(self.language).is_some_and(|language| crate::languages::is_code(language, line)) {
             Vec::new()
-        } else if self.python && crate::python::sentence(line, &self.python_names) || crate::community::is_talk(line) {
+        } else if self.language == crate::Mode::Python && crate::python::is_code(line, &self.python_names) && !crate::python::sentence(line, &self.python_names) {
+            Vec::new()
+        } else if self.language == crate::Mode::Python && crate::python::sentence(line, &self.python_names) || crate::community::is_talk(line) {
             who
         } else {
             Vec::new()
@@ -199,10 +201,10 @@ mod tests {
         for command in ["", "ls", "dir", "run", "run 5", "run -- 5 more things", "add rand", "add serde --features derive", "git add the file", "cargo run", "cd my old folder", "theme dark", "clear", "help", "undo", "note use a map here", "ask why is it slow", "copy main.rs old.rs", ".\\game.exe please do", "$x", "Get-Date", "explain E0382"] {
             assert!(app.listeners(command).is_empty(), "{command}");
         }
-        app.python = true;
+        app.language = crate::Mode::Python;
         assert!(app.listeners("from math import pi").is_empty() && app.listeners("print(5)").is_empty() && app.listeners("x = 5").is_empty());
         assert_eq!(app.listeners("not like that please"), [Ai::Claude]);
-        app.python = false;
+        app.language = crate::Mode::Rust;
         // Both work: both get it, and you see which one it's for.
         app.make_room(Ai::Codex);
         app.asking = true;

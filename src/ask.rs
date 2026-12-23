@@ -456,7 +456,7 @@ impl App {
     }
 
     pub(crate) fn language(&self) -> &'static str {
-        if self.python { "Python" } else { "Rust" }
+        if self.language == Mode::Python { "Python" } else { crate::languages::of(self.language).map_or("Rust", |language| language.name) }
     }
 
     /// Who the screen is about: the one answering or asking you something, or else who you would ask.
